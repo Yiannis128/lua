@@ -1,4 +1,5 @@
 import 'package:lua/src/ast.dart';
+import 'package:petitparser/core.dart';
 import 'package:petitparser/definition.dart';
 import 'package:petitparser/parser.dart';
 
@@ -11,12 +12,66 @@ class ParameterList {
 
 final _parser = LuaGrammarDefinition().build();
 
-Block parse(String text) {
-  return _parser.parse(text).value;
+/// Parses a Lua chunk, throwing [LuaParseException] where it cannot.
+Block parse(String text) => switch (_parser.parse(text)) {
+  Success(:final value) => value,
+  Failure() => throw LuaParseException._(text, _failedStatementAt(text)),
+};
+
+// A chunk that failed is parsed again by a grammar that notes where each
+// statement it tried failed. The last of those is the innermost one; the
+// chunk's own parser only fails at the top-level statement holding it.
+int _failedStatementAt(String text) {
+  var farthest = 0;
+  LuaGrammarDefinition(
+    onStatementFailure: (position) {
+      if (position > farthest) farthest = position;
+    },
+  ).build().parse(text);
+  // The statement starts after any whitespace its parser was tried on.
+  while (farthest < text.length && text.codeUnitAt(farthest) <= 0x20) {
+    farthest++;
+  }
+  return farthest;
+}
+
+/// A chunk that does not parse, with where: the start of the innermost
+/// statement that could not be parsed.
+class LuaParseException implements FormatException {
+  @override
+  final String source;
+  @override
+  final int offset;
+
+  LuaParseException._(this.source, this.offset);
+
+  /// 1-based line of [offset].
+  int get line => Token.lineAndColumnOf(source, offset)[0];
+
+  /// 1-based column of [offset].
+  int get column => Token.lineAndColumnOf(source, offset)[1];
+
+  @override
+  String get message {
+    if (offset >= source.length) return 'unexpected end of input';
+    final lineEnd = source.indexOf('\n', offset);
+    final end = lineEnd < 0 ? source.length : lineEnd;
+    final snippet = end - offset > 40
+        ? '${source.substring(offset, offset + 40)}...'
+        : source.substring(offset, end);
+    return 'cannot parse statement: $snippet';
+  }
+
+  @override
+  String toString() =>
+      'LuaParseException[${Token.positionString(source, offset)}]: $message';
 }
 
 class LuaGrammarDefinition extends GrammarDefinition {
-  const LuaGrammarDefinition();
+  const LuaGrammarDefinition({this.onStatementFailure});
+
+  /// Told the position of every statement that fails to parse.
+  final void Function(int position)? onStatementFailure;
 
   @override
   Parser<Block> start() => ref0(block).end();
@@ -91,12 +146,24 @@ class LuaGrammarDefinition extends GrammarDefinition {
     ref0(callStatement),
   ].toChoiceParser();
 
-  Parser<Statement> statement() => <Parser<Statement>>[
-    ref0(multiLineComment),
-    ref0(singleLineComment),
-    ref0(statementWithInlineComment), // Handle stmt; -- comment pattern
-    ref0(basicStatement), // All other statements
-  ].toChoiceParser().map((value) => value);
+  Parser<Statement> statement() => _reportFailures(
+    <Parser<Statement>>[
+      ref0(multiLineComment),
+      ref0(singleLineComment),
+      ref0(statementWithInlineComment), // Handle stmt; -- comment pattern
+      ref0(basicStatement), // All other statements
+    ].toChoiceParser(),
+  );
+
+  Parser<Statement> _reportFailures(Parser<Statement> parser) {
+    final report = onStatementFailure;
+    if (report == null) return parser;
+    return parser.callCC((continuation, context) {
+      final result = continuation(context);
+      if (result is Failure) report(context.position);
+      return result;
+    });
+  }
 
   Parser<Expression> expression() => ref0(orExpression);
 

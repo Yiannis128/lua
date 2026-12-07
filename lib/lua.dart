@@ -1,5 +1,5 @@
 export 'src/ast.dart';
 export 'src/evaluator.dart';
 export 'src/formatter.dart' show format;
-export 'src/grammar.dart' show parse;
+export 'src/grammar.dart' show parse, LuaParseException;
 export 'src/json.dart';

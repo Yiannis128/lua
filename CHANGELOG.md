@@ -8,6 +8,7 @@
  - `table` library: insert, remove, concat, pack, unpack, sort.
  - `#t` is the border of the sequence (`TableInstance.length`), and positional fields in a constructor are numbered on their own, as in Lua.
  - Assignment to fields and indexes (`a.b[c].d = v`, `TargetAssign`), with Lua 5.4's order in multiple assignment; a call in last place on the right gives all its values.
+ - `parse` throws `LuaParseException` (a `FormatException` with `line` and `column`) at the innermost statement that failed, rather than at the top-level one. Breaking: it no longer throws petitparser's `ParserException`.
 
 ## 0.2.0
 
