@@ -3,6 +3,8 @@
  - `LuaEnv(maxSteps:, maxCallDepth:, maxStringLength:)` with `StepLimitException`, `CallDepthException` and `SizeLimitException`.
  - `return` inside nested blocks leaves the function.
  - No `dart:io`: the library builds for the web. `LuaOutputBuffer(alsoConsole: true)` echoes through `print` line by line; `flush()` echoes an unfinished last line.
+ - Host API: an env keeps its globals between evaluations (each chunk's locals stay its own); `LuaEnv.global`, `LuaEnv.setGlobal`, and `LuaEnv.call(function, args)` returning every result. `variables` are read once, when the env is first used.
+ - `luaFromJson` and `luaToJson` convert between decoded JSON and Lua values, lists as 1-based tables.
 
 ## 0.2.0
 

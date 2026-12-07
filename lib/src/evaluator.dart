@@ -7,17 +7,14 @@ extension EvaluateExt on Ast {
   Object? evaluate({LuaEnv? env}) {
     final e = env ?? LuaEnv();
     if (e._depth == 0) e._steps = 0;
-    final root = _Context.fromEnv(e);
-    try {
-      return visit(root);
-    } on _ReturnException catch (r) {
-      return r.value;
-    } on _BreakException {
-      throw EvaluationException('break outside a loop');
-    }
+    // The chunk's locals live in a scope of their own; its globals in the
+    // env's, where later chunks and [LuaEnv.global] find them.
+    return _runOutermost(() => visit(e._globals._fork()));
   }
 }
 
+/// A Dart function callable from Lua. Returning a Dart List returns its
+/// elements as multiple values.
 typedef LuaFunction = Object? Function(List<Object?> args);
 
 /// Interface for handling output from Lua programs
@@ -87,6 +84,8 @@ const defaultMaxCallDepth = 200;
 const _noLimit = 0x7fffffffffff;
 
 class LuaEnv {
+  /// The initial globals, read once when the env is first used; change globals
+  /// afterwards with [setGlobal].
   final Map<String, Object?>? variables;
   final Map<String, LuaFunction>? builtins;
   final LuaOutputWriter output;
@@ -140,6 +139,34 @@ class LuaEnv {
     );
     stdlibVars['string'] = _createStringLibrary(env);
     return env;
+  }
+
+  _Context? _root;
+  _Context get _globals => _root ??= _Context.fromEnv(this);
+
+  /// The global [name] as scripts evaluated in this env left it, or a builtin
+  /// of that name, or null.
+  Object? global(String name) {
+    final vars = _globals.vars;
+    return vars.containsKey(name) ? vars[name] : builtins?[name];
+  }
+
+  /// Sets the global [name] for scripts evaluated in this env from now on.
+  void setGlobal(String name, Object? value) => _globals.vars[name] = value;
+
+  /// Calls [function], a Lua function value such as `global('update')` or a
+  /// Dart [LuaFunction], with [args], and returns its results: one entry per
+  /// value it returned, `[null]` when it returned nothing. Called from Dart,
+  /// it gets a fresh [maxSteps] budget.
+  List<Object?> call(Object? function, List<Object?> args) {
+    if (_depth == 0) _steps = 0;
+    _enterCall();
+    try {
+      final result = _runOutermost(() => _invoke(function, args));
+      return result is List ? List.of(result) : [result];
+    } finally {
+      _depth--;
+    }
   }
 
   /// Steps taken by the current or last evaluation.
@@ -726,6 +753,18 @@ class _Context extends Visitor<Object?> {
 }
 
 bool _isFalse(Object? v) => v == null || v == false;
+
+/// Runs a chunk or a function called from Dart, turning control flow that
+/// escaped it into its result or an error.
+Object? _runOutermost(Object? Function() body) {
+  try {
+    return body();
+  } on _ReturnException catch (r) {
+    return r.value;
+  } on _BreakException {
+    throw EvaluationException('break outside a loop');
+  }
+}
 
 Object? _invoke(
   Object? function,

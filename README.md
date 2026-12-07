@@ -19,3 +19,20 @@ Lua language utilities (parser, evaluator, formatter) in Dart.
 - Function calls
 - Control flow (if/else, while, numeric for, for-in with pairs/ipairs)
 - Function definitions and returns
+
+## Calling a script from Dart
+
+```dart
+final env = LuaEnv.withStdlib(maxSteps: 100000);
+parse('function update(data, event) return { n = data.n + 1 } end')
+    .evaluate(env: env);
+final results = env.call(env.global('update'), [
+  luaFromJson({'n': 1}),
+  luaFromJson({'type': 'tap'}),
+]);
+print(luaToJson(results.first)); // {n: 2}
+```
+
+`maxSteps`, `maxCallDepth` and `maxStringLength` bound what a script may do;
+going past one throws `StepLimitException`, `CallDepthException` or
+`SizeLimitException`, all `EvaluationException`s.
