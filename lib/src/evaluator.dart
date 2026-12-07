@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:math';
 
 import 'package:collection/collection.dart';
@@ -32,22 +31,33 @@ class LuaOutputBuffer implements LuaOutputWriter {
   final StringBuffer _buffer = StringBuffer();
   final bool _alsoConsole;
 
+  // `print` only writes whole lines, so text is held until a newline ends it.
+  final StringBuffer _pendingLine = StringBuffer();
+
+  /// With [alsoConsole], output is also echoed through Dart's `print`, line by
+  /// line, which works on every platform including the web.
   LuaOutputBuffer({bool alsoConsole = false}) : _alsoConsole = alsoConsole;
 
   @override
   void write(String text) {
     _buffer.write(text);
-    if (_alsoConsole) {
-      stdout.write(text);
+    if (!_alsoConsole) return;
+    final lines = text.split('\n');
+    for (final line in lines.take(lines.length - 1)) {
+      _pendingLine.write(line);
+      print(_pendingLine.toString());
+      _pendingLine.clear();
     }
+    _pendingLine.write(lines.last);
   }
 
   @override
-  void writeLine(String text) {
-    _buffer.writeln(text);
-    if (_alsoConsole) {
-      print(text);
-    }
+  void writeLine(String text) => write('$text\n');
+
+  /// Echoes text still waiting for a newline, when [alsoConsole] is on.
+  void flush() {
+    if (_pendingLine.isNotEmpty) print(_pendingLine.toString());
+    _pendingLine.clear();
   }
 
   /// Get all captured output
@@ -58,7 +68,10 @@ class LuaOutputBuffer implements LuaOutputWriter {
       output.split('\n')..removeLast(); // Remove empty last line
 
   /// Clear the output buffer
-  void clear() => _buffer.clear();
+  void clear() {
+    _buffer.clear();
+    _pendingLine.clear();
+  }
 
   /// Check if buffer has any output
   bool get isEmpty => _buffer.isEmpty;

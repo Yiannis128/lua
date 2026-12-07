@@ -1,3 +1,9 @@
+## Unreleased
+
+ - `LuaEnv(maxSteps:, maxCallDepth:, maxStringLength:)` with `StepLimitException`, `CallDepthException` and `SizeLimitException`.
+ - `return` inside nested blocks leaves the function.
+ - No `dart:io`: the library builds for the web. `LuaOutputBuffer(alsoConsole: true)` echoes through `print` line by line; `flush()` echoes an unfinished last line.
+
 ## 0.2.0
 
 **New features**:
