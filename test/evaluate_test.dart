@@ -363,7 +363,7 @@ void main() {
         3,
       );
 
-      // Length only counts fields, not distinguished by type
+      // Length is the border of the sequence part, as in Lua
       expect(
         Length(
           Table([
@@ -372,7 +372,7 @@ void main() {
             Field(index: LuaString('key'), value: Number(3)),
           ]),
         ).evaluate(),
-        3,
+        1,
       );
     });
 

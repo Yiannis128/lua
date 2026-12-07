@@ -208,7 +208,7 @@ void main() {
           1: 100,
           2: 200,
           'settings': TableInstance.fromMap({'debug': true}),
-          4: 300,
+          3: 300,
         }),
       );
     });

@@ -92,7 +92,8 @@ class LuaEnv {
 
   /// How many steps one evaluation may take before it throws
   /// [StepLimitException], or null for no limit. A step is a block entered
-  /// (every loop iteration and function body) or a call; the count restarts
+  /// (every loop iteration and function body) or a call, and builtins whose
+  /// work grows with their input spend a step per element; the count restarts
   /// with each evaluation.
   int? maxSteps;
 
@@ -138,6 +139,7 @@ class LuaEnv {
       maxCallDepth: maxCallDepth,
     );
     stdlibVars['string'] = _createStringLibrary(env);
+    stdlibVars['table'] = _createTableLibrary(env);
     return env;
   }
 
@@ -172,8 +174,12 @@ class LuaEnv {
   /// Steps taken by the current or last evaluation.
   int get steps => _steps;
 
-  void _step() {
-    if (++_steps > (maxSteps ?? _noLimit)) throw StepLimitException(maxSteps!);
+  void _step() => _charge(1);
+
+  /// Spends [steps] at once, for builtins whose work grows with their input.
+  void _charge(int steps) {
+    _steps += steps;
+    if (_steps > (maxSteps ?? _noLimit)) throw StepLimitException(maxSteps!);
   }
 
   void _enterCall() {
@@ -314,12 +320,16 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitTable(Table value) {
-    final i = TableInstance();
-    for (final f in value.fields.indexed) {
-      final key = f.$2.name ?? f.$2.index?.visit<Object?>(this) ?? (f.$1 + 1);
-      i.fields[key] = f.$2.value.visit(this);
+    final t = TableInstance();
+    var position = 0; // only positional fields count, as in Lua
+    for (final f in value.fields) {
+      final index = f.index;
+      final key =
+          f.name ?? (index == null ? ++position : index.visit<Object?>(this));
+      if (key == null) throw EvaluationException('table index is nil');
+      t.fields[key] = f.value.visit(this);
     }
-    return i;
+    return t;
   }
 
   @override
@@ -587,7 +597,7 @@ class _Context extends Visitor<Object?> {
   Object? visitLength(Length value) {
     final v = value.value.visit(this);
     if (v is TableInstance) {
-      return v.fields.length;
+      return v.length;
     } else if (v is String) {
       return v.length;
     }
@@ -784,6 +794,32 @@ class TableInstance {
   TableInstance? metatable;
 
   TableInstance();
+
+  /// The length `#` gives: a border, the n where `t[n]` is not nil and
+  /// `t[n + 1]` is (0 when `t[1]` is nil).
+  int get length {
+    // A pure sequence's border is its size; check that first.
+    final size = fields.length;
+    if (size == 0 || (fields[size] != null && fields[size + 1] == null)) {
+      return size;
+    }
+    // Unbound search, as Lua's ltable.c does without an array part: double j
+    // until t[j] is nil, then bisect; t[i] stays non-nil (or i is 0).
+    var (i, j) = (0, 1);
+    while (fields[j] != null) {
+      i = j;
+      j *= 2;
+    }
+    while (j - i > 1) {
+      final m = (i + j) ~/ 2;
+      if (fields[m] == null) {
+        j = m;
+      } else {
+        i = m;
+      }
+    }
+    return i;
+  }
 
   TableInstance.fromList(Iterable values) {
     values.forEachIndexed((index, element) {
@@ -1216,6 +1252,148 @@ TableInstance _createMathLibrary() {
   return mathTable;
 }
 
+/// Results `table.unpack` may return at once, Lua's `LUAI_MAXSTACK`.
+const _maxUnpack = 1000000;
+
+Never _badArgument(int n, String function, String message) =>
+    throw EvaluationException("bad argument #$n to '$function' ($message)");
+
+TableInstance _tableArg(List<Object?> args, int n, String function) {
+  final t = args.elementAtOrNull(n - 1);
+  if (t is TableInstance) return t;
+  final got = n > args.length ? 'no value' : _luaType(t);
+  _badArgument(n, function, 'table expected, got $got');
+}
+
+/// Argument [n] as an integer; nil gives [byDefault], or is refused when that
+/// is null.
+int _intArg(List<Object?> args, int n, String function, [int? byDefault]) {
+  final arg = args.elementAtOrNull(n - 1);
+  if (arg == null && byDefault != null) return byDefault;
+  final v = arg is String ? num.tryParse(arg.trim()) : arg;
+  if (v is! num) {
+    _badArgument(n, function, 'number expected, got ${_luaType(arg)}');
+  }
+  if (v is int) return v;
+  if (v.isFinite && v == v.truncateToDouble()) return v.toInt();
+  _badArgument(n, function, 'number has no integer representation');
+}
+
+// The `table` library, after Lua 5.4's ltablib.c.
+TableInstance _createTableLibrary(LuaEnv env) {
+  bool lessThan(Object? a, Object? b, Object? comparator) {
+    if (comparator != null) {
+      return !_isFalse(env.call(comparator, [a, b]).first);
+    }
+    if (a is num && b is num) return a < b;
+    if (a is String && b is String) return a.compareTo(b) < 0;
+    final (ta, tb) = (_luaType(a), _luaType(b));
+    throw EvaluationException(
+      ta == tb
+          ? 'attempt to compare two $ta values'
+          : 'attempt to compare $ta with $tb',
+    );
+  }
+
+  return TableInstance()
+    ..fields.addAll({
+      'insert': (List<Object?> args) {
+        final t = _tableArg(args, 1, 'insert');
+        final end = t.length + 1; // first empty element
+        switch (args.length) {
+          case 2:
+            t.fields[end] = args[1];
+          case 3:
+            final pos = _intArg(args, 2, 'insert');
+            if (pos < 1 || pos > end) {
+              _badArgument(2, 'insert', 'position out of bounds');
+            }
+            env._charge(end - pos);
+            for (var i = end; i > pos; i--) {
+              t.fields[i] = t.fields[i - 1];
+            }
+            t.fields[pos] = args[2];
+          default:
+            throw EvaluationException("wrong number of arguments to 'insert'");
+        }
+        return null;
+      },
+      'remove': (List<Object?> args) {
+        final t = _tableArg(args, 1, 'remove');
+        final size = t.length;
+        var pos = _intArg(args, 2, 'remove', size);
+        if (pos != size && (pos < 1 || pos > size + 1)) {
+          _badArgument(2, 'remove', 'position out of bounds');
+        }
+        final removed = t.fields[pos];
+        if (pos < size) env._charge(size - pos);
+        for (; pos < size; pos++) {
+          t.fields[pos] = t.fields[pos + 1];
+        }
+        t.fields.remove(pos);
+        return removed;
+      },
+      'concat': (List<Object?> args) {
+        final t = _tableArg(args, 1, 'concat');
+        final sep = args.elementAtOrNull(1) ?? '';
+        if (sep is! String && sep is! num) {
+          _badArgument(2, 'concat', 'string expected, got ${_luaType(sep)}');
+        }
+        final first = _intArg(args, 3, 'concat', 1);
+        final last = _intArg(args, 4, 'concat', t.length);
+        if (last >= first) env._charge(last - first);
+        final separator = _luaToString(sep);
+        final out = StringBuffer();
+        for (var i = first; i <= last; i++) {
+          final v = t.fields[i];
+          if (v is! String && v is! num) {
+            throw EvaluationException(
+              "invalid value (at index $i) in table for 'concat'",
+            );
+          }
+          out.write(_luaToString(v));
+          if (i < last) out.write(separator);
+          env._checkLength(out.length);
+        }
+        return out.toString();
+      },
+      'pack': (List<Object?> args) =>
+          TableInstance.fromList(args)..fields['n'] = args.length,
+      'unpack': (List<Object?> args) {
+        final t = _tableArg(args, 1, 'unpack');
+        final first = _intArg(args, 2, 'unpack', 1);
+        final last = _intArg(args, 3, 'unpack', t.length);
+        if (first > last) return <Object?>[];
+        final count = last - first; // negative when it overflowed
+        if (count < 0 || count >= _maxUnpack) {
+          throw EvaluationException('too many results to unpack');
+        }
+        env._charge(count);
+        return [for (var i = first; i <= last; i++) t.fields[i]];
+      },
+      'sort': (List<Object?> args) {
+        final t = _tableArg(args, 1, 'sort');
+        final comparator = args.elementAtOrNull(1);
+        if (comparator != null && _luaType(comparator) != 'function') {
+          _badArgument(
+            2,
+            'sort',
+            'function expected, got ${_luaType(comparator)}',
+          );
+        }
+        final n = t.length;
+        env._charge(n);
+        final values = [for (var i = 1; i <= n; i++) t.fields[i]];
+        // Lua's sort only asks "less than?", and is not stable either.
+        values.sort((a, b) => lessThan(a, b, comparator) ? -1 : 1);
+        for (var i = 0; i < n; i++) {
+          t.fields[i + 1] = values[i];
+        }
+        return null;
+      },
+    });
+}
+
 // Create string library table
 TableInstance _createStringLibrary(LuaEnv env) {
   final stringTable = TableInstance();
@@ -1379,17 +1557,7 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
       output.writeLine(text);
       return null;
     },
-    'type': (args) {
-      if (args.isEmpty) return 'nil';
-      final value = args.first;
-      if (value == null) return 'nil';
-      if (value is bool) return 'boolean';
-      if (value is num) return 'number';
-      if (value is String) return 'string';
-      if (value is TableInstance) return 'table';
-      if (value is _LuaFunction || value is LuaFunction) return 'function';
-      return 'userdata';
-    },
+    'type': (args) => _luaType(args.firstOrNull),
     'tostring': (args) {
       if (args.isEmpty) return 'nil';
       return _luaToString(args.first);
@@ -1480,6 +1648,16 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
     },
   };
 }
+
+String _luaType(Object? value) => switch (value) {
+  null => 'nil',
+  bool() => 'boolean',
+  num() => 'number',
+  String() => 'string',
+  TableInstance() => 'table',
+  _LuaFunction() || LuaFunction() => 'function',
+  _ => 'userdata',
+};
 
 String _luaToString(Object? value) {
   if (value == null) return 'nil';

@@ -105,17 +105,17 @@ void main() {
         final env = LuaEnv.withStdlib();
         final result = ast.evaluate(env: env);
 
-        expect(result, 3);
+        expect(result, 0);
       });
 
       test('mixed table length', () {
-        final luaCode = 'return #{1, 2, a = "hello", b = "world"}';
+        final luaCode = 'return #{1, a = "hello", 2, b = "world"}';
 
         final ast = parse(luaCode);
         final env = LuaEnv.withStdlib();
         final result = ast.evaluate(env: env);
 
-        expect(result, 4);
+        expect(result, 2);
       });
 
       test('table variable length', () {
