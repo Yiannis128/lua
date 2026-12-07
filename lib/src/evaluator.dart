@@ -45,7 +45,7 @@ class LuaOutputBuffer implements LuaOutputWriter {
     final lines = text.split('\n');
     for (final line in lines.take(lines.length - 1)) {
       _pendingLine.write(line);
-      print(_pendingLine.toString());
+      print(_pendingLine);
       _pendingLine.clear();
     }
     _pendingLine.write(lines.last);
@@ -56,7 +56,7 @@ class LuaOutputBuffer implements LuaOutputWriter {
 
   /// Echoes text still waiting for a newline, when [alsoConsole] is on.
   void flush() {
-    if (_pendingLine.isNotEmpty) print(_pendingLine.toString());
+    if (_pendingLine.isNotEmpty) print(_pendingLine);
     _pendingLine.clear();
   }
 
