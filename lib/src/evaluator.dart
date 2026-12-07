@@ -6,8 +6,16 @@ import 'package:lua/src/ast.dart';
 
 extension EvaluateExt on Ast {
   Object? evaluate({LuaEnv? env}) {
-    final root = _Context.fromEnv(env ?? LuaEnv());
-    return visit(root);
+    final e = env ?? LuaEnv();
+    if (e._depth == 0) e._steps = 0;
+    final root = _Context.fromEnv(e);
+    try {
+      return visit(root);
+    } on _ReturnException catch (r) {
+      return r.value;
+    } on _BreakException {
+      throw EvaluationException('break outside a loop');
+    }
   }
 }
 
@@ -57,32 +65,95 @@ class LuaOutputBuffer implements LuaOutputWriter {
   bool get isNotEmpty => _buffer.isNotEmpty;
 }
 
+/// Default for [LuaEnv.maxStringLength]: 16 MiB of characters.
+const defaultMaxStringLength = 16 * 1024 * 1024;
+
+/// Default for [LuaEnv.maxCallDepth], Lua's own `LUAI_MAXCCALLS`.
+const defaultMaxCallDepth = 200;
+
+const _noLimit = 0x7fffffffffff;
+
 class LuaEnv {
   final Map<String, Object?>? variables;
   final Map<String, LuaFunction>? builtins;
   final LuaOutputWriter output;
 
-  LuaEnv({this.variables, this.builtins, LuaOutputWriter? output})
-    : output = output ?? LuaOutputBuffer();
+  /// How many steps one evaluation may take before it throws
+  /// [StepLimitException], or null for no limit. A step is a block entered
+  /// (every loop iteration and function body) or a call; the count restarts
+  /// with each evaluation.
+  int? maxSteps;
+
+  /// The longest string one operation may build (`..`, `string.rep`, ...)
+  /// before it throws [SizeLimitException].
+  int maxStringLength;
+
+  /// How deeply calls may nest before [CallDepthException]. Keeps runaway
+  /// recursion from overflowing the Dart stack.
+  int maxCallDepth;
+
+  int _steps = 0;
+  int _depth = 0;
+
+  LuaEnv({
+    this.variables,
+    this.builtins,
+    LuaOutputWriter? output,
+    this.maxSteps,
+    this.maxStringLength = defaultMaxStringLength,
+    this.maxCallDepth = defaultMaxCallDepth,
+  }) : output = output ?? LuaOutputBuffer();
 
   /// Create a LuaEnv with standard library functions
   factory LuaEnv.withStdlib({
     Map<String, Object?>? variables,
     LuaOutputWriter? output,
+    int? maxSteps,
+    int maxStringLength = defaultMaxStringLength,
+    int maxCallDepth = defaultMaxCallDepth,
   }) {
     final envOutput = output ?? LuaOutputBuffer();
     final stdlibVars = <String, Object?>{};
     stdlibVars.addAll(variables ?? {});
-
-    // Add math and string libraries as variables
     stdlibVars['math'] = _createMathLibrary();
-    stdlibVars['string'] = _createStringLibrary();
 
-    return LuaEnv(
+    final env = LuaEnv(
       variables: stdlibVars,
       builtins: _getStandardLibrary(envOutput),
       output: envOutput,
+      maxSteps: maxSteps,
+      maxStringLength: maxStringLength,
+      maxCallDepth: maxCallDepth,
     );
+    stdlibVars['string'] = _createStringLibrary(env);
+    return env;
+  }
+
+  /// Steps taken by the current or last evaluation.
+  int get steps => _steps;
+
+  void _step() {
+    if (++_steps > (maxSteps ?? _noLimit)) throw StepLimitException(maxSteps!);
+  }
+
+  void _enterCall() {
+    _step();
+    if (++_depth > maxCallDepth) {
+      _depth--;
+      throw CallDepthException(maxCallDepth);
+    }
+  }
+
+  void _checkRepeat(int unit, int count) {
+    if (count > maxStringLength ~/ unit) {
+      throw SizeLimitException(maxStringLength);
+    }
+  }
+
+  void _checkLength(int length) {
+    if (length > maxStringLength) {
+      throw SizeLimitException(maxStringLength);
+    }
   }
 
   /// Get output as string (convenience method for LuaOutputBuffer)
@@ -114,17 +185,19 @@ class _Context extends Visitor<Object?> {
   final vars = <String, Object?>{};
   final Map<String, LuaFunction> builtins;
   final LuaOutputWriter output;
+  final LuaEnv env;
 
-  _Context.fromEnv(LuaEnv env)
+  _Context.fromEnv(this.env)
     : parent = null,
       builtins = env.builtins ?? {},
       output = env.output {
     vars.addAll(env.variables ?? const {});
   }
 
-  _Context({required this.parent})
-    : builtins = parent?.builtins ?? {},
-      output = parent?.output ?? LuaOutputBuffer();
+  _Context({required _Context this.parent})
+    : builtins = parent.builtins,
+      output = parent.output,
+      env = parent.env;
 
   _Context _fork() {
     return _Context(parent: this);
@@ -144,13 +217,10 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitBlock(Block value) {
+    env._step();
     Object? lastValue;
     for (final s in value.statements) {
-      try {
-        lastValue = s.visit(this);
-      } on _ReturnException catch (e) {
-        return e.value;
-      }
+      lastValue = s.visit(this);
     }
     return lastValue;
   }
@@ -333,7 +403,12 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitConcatenate(Concatenate value) {
-    return value.values.map((e) => e.visit(this)).join('');
+    final out = StringBuffer();
+    for (final e in value.values) {
+      out.write(e.visit(this));
+      env._checkLength(out.length);
+    }
+    return out.toString();
   }
 
   @override
@@ -391,68 +466,49 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  Object? visitCall(Call value) {
-    final function = lookup(value.name);
-    if (function is _LuaFunction) {
-      final args = value.args.map((e) => e.visit(this)).toList();
-      final result = function.call(args);
-      // When used in expression context, unwrap single-element lists
-      if (result is List && result.length == 1) {
-        return result.first;
-      }
-      return result;
-    } else if (function is LuaFunction) {
-      final args = value.args.map((e) => e.visit(this)).toList();
-      return function(args);
-    } else if (function is LuaExternalObject) {
-      final args = value.args.map((e) => e.visit(this)).toList();
-      return function.call(args);
-    }
-    throw EvaluationException('Function "${value.name}" is not implemented');
-  }
+  Object? visitCall(Call value) => _call(
+    lookup(value.name),
+    value.args,
+    () => 'Function "${value.name}" is not implemented',
+  );
 
   @override
   Object? visitCallFieldAccess(CallFieldAccess value) {
-    // Evaluate the field access to get the function
     final function = value.fieldAccess.visit(this);
-    if (function is LuaFunction) {
-      final args = value.args.map((e) => e.visit(this)).toList();
-      return function(args);
-    } else if (function is _LuaFunction) {
-      final args = value.args.map((e) => e.visit(this)).toList();
-      final result = function.call(args);
-      // When used in expression context, unwrap single-element lists
-      if (result is List && result.length == 1) {
-        return result.first;
-      }
-      return result;
-    } else if (function is LuaExternalObject) {
-      final args = value.args.map((e) => e.visit(this)).toList();
-      return function.call(args);
-    }
-    throw EvaluationException('Cannot call field access result: $function');
+    return _call(
+      function,
+      value.args,
+      () => 'Cannot call field access result: $function',
+    );
   }
 
   @override
   Object? visitCallExpression(CallExpression value) {
-    // Evaluate the function expression to get the function
     final function = value.function.visit(this);
-    if (function is LuaFunction) {
-      final args = value.args.map((e) => e.visit(this)).toList();
-      return function(args);
-    } else if (function is _LuaFunction) {
-      final args = value.args.map((e) => e.visit(this)).toList();
-      final result = function.call(args);
+    return _call(
+      function,
+      value.args,
+      () => 'Cannot call expression result: $function',
+    );
+  }
+
+  Object? _call(
+    Object? function,
+    List<Expression> argExprs,
+    String Function() error,
+  ) {
+    final args = argExprs.map((e) => e.visit(this)).toList();
+    env._enterCall();
+    try {
+      final result = _invoke(function, args, error);
       // When used in expression context, unwrap single-element lists
-      if (result is List && result.length == 1) {
+      if (function is _LuaFunction && result is List && result.length == 1) {
         return result.first;
       }
       return result;
-    } else if (function is LuaExternalObject) {
-      final args = value.args.map((e) => e.visit(this)).toList();
-      return function.call(args);
+    } finally {
+      env._depth--;
     }
-    throw EvaluationException('Cannot call expression result: $function');
   }
 
   @override
@@ -467,8 +523,6 @@ class _Context extends Visitor<Object?> {
         lastValue = value.block.visit(_fork());
       } on _BreakException {
         return lastValue;
-      } on _ReturnException {
-        rethrow;
       }
     }
   }
@@ -481,8 +535,6 @@ class _Context extends Visitor<Object?> {
         lastValue = value.block.visit(_fork());
       } on _BreakException {
         return lastValue;
-      } on _ReturnException {
-        rethrow;
       }
       final expr = value.condition.visit(this);
       if (!_isFalse(expr)) {
@@ -542,34 +594,25 @@ class _Context extends Visitor<Object?> {
     final initValue = value.init.visit(this) as num;
     final stopValue = value.stop.visit(this) as num;
     final incrementValue = value.increment?.visit(this) as num? ?? 1;
+    if (incrementValue == 0) {
+      throw EvaluationException("'for' step is zero");
+    }
+    final ascending = incrementValue > 0;
 
     Object? lastValue;
     final forked = _fork();
-
-    if (incrementValue > 0) {
-      for (num i = initValue; i <= stopValue; i += incrementValue) {
-        forked.vars[value.name] = i;
-        try {
-          lastValue = value.block.visit(forked);
-        } on _BreakException {
-          break;
-        } on _ReturnException {
-          rethrow;
-        }
-      }
-    } else {
-      for (num i = initValue; i >= stopValue; i += incrementValue) {
-        forked.vars[value.name] = i;
-        try {
-          lastValue = value.block.visit(forked);
-        } on _BreakException {
-          break;
-        } on _ReturnException {
-          rethrow;
-        }
+    for (
+      num i = initValue;
+      ascending ? i <= stopValue : i >= stopValue;
+      i += incrementValue
+    ) {
+      forked.vars[value.name] = i;
+      try {
+        lastValue = value.block.visit(forked);
+      } on _BreakException {
+        break;
       }
     }
-
     return lastValue;
   }
 
@@ -582,69 +625,29 @@ class _Context extends Visitor<Object?> {
     }
 
     final iterator = value.values.first.visit(this);
-
-    if (iterator is _LuaPairsIterator) {
-      // Handle pairs iterator
-      final context = _fork();
-      try {
-        while (true) {
-          final result = iterator.next();
-          if (result.length == 1 && result[0] == null) {
-            break; // End of iteration
-          }
-
-          // Assign iterator values to loop variables
-          for (int i = 0; i < value.names.length && i < result.length; i++) {
-            context.vars[value.names[i]] = result[i];
-          }
-
-          // Execute loop body
-          try {
-            value.block.visit(context);
-          } on _BreakException {
-            break;
-          } on _ReturnException {
-            rethrow;
-          }
-        }
-      } catch (e) {
-        if (e is _BreakException || e is _ReturnException) rethrow;
-        rethrow;
-      }
-    } else if (iterator is _LuaIpairsIterator) {
-      // Handle ipairs iterator
-      final context = _fork();
-      try {
-        while (true) {
-          final result = iterator.next();
-          if (result.length == 1 && result[0] == null) {
-            break; // End of iteration
-          }
-
-          // Assign iterator values to loop variables
-          for (int i = 0; i < value.names.length && i < result.length; i++) {
-            context.vars[value.names[i]] = result[i];
-          }
-
-          // Execute loop body
-          try {
-            value.block.visit(context);
-          } on _BreakException {
-            break;
-          } on _ReturnException {
-            rethrow;
-          }
-        }
-      } catch (e) {
-        if (e is _BreakException || e is _ReturnException) rethrow;
-        rethrow;
-      }
-    } else {
-      throw EvaluationException(
+    final List<Object?> Function() next = switch (iterator) {
+      _LuaPairsIterator() => iterator.next,
+      _LuaIpairsIterator() => iterator.next,
+      _ => throw EvaluationException(
         'For-in loop requires an iterator (use pairs() or ipairs())',
-      );
-    }
+      ),
+    };
 
+    final context = _fork();
+    while (true) {
+      final result = next();
+      if (result.length == 1 && result[0] == null) {
+        break; // End of iteration
+      }
+      for (int i = 0; i < value.names.length && i < result.length; i++) {
+        context.vars[value.names[i]] = result[i];
+      }
+      try {
+        value.block.visit(context);
+      } on _BreakException {
+        break;
+      }
+    }
     return null;
   }
 
@@ -711,6 +714,19 @@ class _Context extends Visitor<Object?> {
 
 bool _isFalse(Object? v) => v == null || v == false;
 
+Object? _invoke(
+  Object? function,
+  List<Object?> args, [
+  String Function()? error,
+]) => switch (function) {
+  _LuaFunction() => function.call(args),
+  LuaFunction() => function(args),
+  LuaExternalObject() => function.call(args),
+  _ => throw EvaluationException(
+    error?.call() ?? 'attempt to call a ${function.runtimeType}',
+  ),
+};
+
 class TableInstance {
   final fields = <Object, Object?>{};
   TableInstance? metatable;
@@ -774,7 +790,30 @@ class EvaluationException implements Exception {
   EvaluationException(this.message);
 
   @override
-  String toString() => 'EvaluationException: $message';
+  String toString() => '$runtimeType: $message';
+}
+
+/// Thrown when an evaluation takes more than [LuaEnv.maxSteps] steps.
+class StepLimitException extends EvaluationException {
+  final int maxSteps;
+
+  StepLimitException(this.maxSteps) : super('step limit of $maxSteps exceeded');
+}
+
+/// Thrown when an operation would build a string longer than
+/// [LuaEnv.maxStringLength].
+class SizeLimitException extends EvaluationException {
+  final int maxLength;
+
+  SizeLimitException(this.maxLength)
+    : super('resulting string too large (limit $maxLength)');
+}
+
+/// Thrown when calls nest deeper than [LuaEnv.maxCallDepth].
+class CallDepthException extends EvaluationException {
+  final int maxDepth;
+
+  CallDepthException(this.maxDepth) : super('stack overflow (depth $maxDepth)');
 }
 
 class _ReturnException implements Exception {
@@ -1126,7 +1165,7 @@ TableInstance _createMathLibrary() {
 }
 
 // Create string library table
-TableInstance _createStringLibrary() {
+TableInstance _createStringLibrary(LuaEnv env) {
   final stringTable = TableInstance();
   stringTable.fields.addAll({
     'len': (List<Object?> args) {
@@ -1199,7 +1238,8 @@ TableInstance _createStringLibrary() {
       if (str is! String || count is! int) {
         throw EvaluationException('string.rep requires a string and number');
       }
-      if (count < 0) return '';
+      if (count <= 0 || str.isEmpty) return '';
+      env._checkRepeat(str.length, count);
       return str * count;
     },
     'reverse': (List<Object?> args) {
