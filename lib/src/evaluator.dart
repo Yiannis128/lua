@@ -140,6 +140,7 @@ class LuaEnv {
     );
     stdlibVars['string'] = _createStringLibrary(env);
     stdlibVars['table'] = _createTableLibrary(env);
+    env.builtins!.addAll(_createErrorFunctions(env));
     return env;
   }
 
@@ -254,10 +255,8 @@ class _Context extends Visitor<Object?> {
       return vars[name];
     } else if (parent != null) {
       return parent!.lookup(name);
-    } else if (builtins.containsKey(name)) {
-      return builtins[name];
     } else {
-      throw EvaluationException('reference to unknown key: $name');
+      return builtins[name]; // an unknown global is nil
     }
   }
 
@@ -273,32 +272,16 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitReturn(Return value) {
-    if (value.values == null || value.values!.isEmpty) {
-      throw _ReturnException(null);
+    final exprs = value.values ?? const [];
+    if (exprs.length == 1 && !isMultiValued(exprs.single)) {
+      throw _ReturnException(exprs.single.visit(this));
     }
-
-    final flattenedValues = <Object?>[];
-    bool hasVariadicArgs = false;
-
-    for (final expr in value.values!) {
-      final result = expr.visit(this);
-      if (expr is VariadicArgs) {
-        hasVariadicArgs = true;
-        if (result is List) {
-          // Flatten variadic arguments
-          flattenedValues.addAll(result);
-        }
-      } else {
-        flattenedValues.add(result);
-      }
-    }
-
-    // If variadic arguments are involved, always return a list
-    if (hasVariadicArgs || flattenedValues.length > 1) {
-      throw _ReturnException(flattenedValues);
-    } else {
-      throw _ReturnException(flattenedValues.single);
-    }
+    final values = _values(exprs);
+    throw _ReturnException(switch (values) {
+      [] => null,
+      [final single] => single,
+      _ => values,
+    });
   }
 
   @override
@@ -322,11 +305,25 @@ class _Context extends Visitor<Object?> {
   Object? visitTable(Table value) {
     final t = TableInstance();
     var position = 0; // only positional fields count, as in Lua
-    for (final f in value.fields) {
+    final fields = value.fields;
+    for (var n = 0; n < fields.length; n++) {
+      final f = fields[n];
       final index = f.index;
-      final key =
-          f.name ?? (index == null ? ++position : index.visit<Object?>(this));
-      t.set(key, f.value.visit(this));
+      if (f.name != null || index != null) {
+        t.set(f.name ?? index!.visit<Object?>(this), f.value.visit(this));
+        continue;
+      }
+      final v = f.value.visit(this);
+      if (v is List && n == fields.length - 1 && isMultiValued(f.value)) {
+        for (final each in v) {
+          t.set(++position, each);
+        }
+      } else {
+        t.set(
+          ++position,
+          v is List && isMultiValued(f.value) ? v.firstOrNull : v,
+        );
+      }
     }
     return t;
   }
@@ -541,12 +538,12 @@ class _Context extends Visitor<Object?> {
         ),
       };
 
-  /// Evaluates [expressions] left to right into exactly [count] values: a call
-  /// or `...` in last place gives all its values, elsewhere only its first,
-  /// and missing values are nil.
-  List<Object?> _adjust(List<Expression> expressions, int count) {
+  /// Evaluates [expressions] left to right: a call or `...` in last place
+  /// gives all its values, elsewhere only its first.
+  List<Object?> _values(List<Expression> expressions) {
     final values = <Object?>[];
-    for (final (i, e) in expressions.indexed) {
+    for (var i = 0; i < expressions.length; i++) {
+      final e = expressions[i];
       final v = e.visit(this);
       if (v is! List || !isMultiValued(e)) {
         values.add(v);
@@ -556,6 +553,12 @@ class _Context extends Visitor<Object?> {
         values.add(v.firstOrNull);
       }
     }
+    return values;
+  }
+
+  /// [_values] cut or padded with nil to exactly [count].
+  List<Object?> _adjust(List<Expression> expressions, int count) {
+    final values = _values(expressions);
     if (values.length > count) {
       values.length = count;
     }
@@ -572,11 +575,16 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  Object? visitCall(Call value) => _call(
-    lookup(value.name),
-    value.args,
-    () => 'Function "${value.name}" is not implemented',
-  );
+  Object? visitCall(Call value) {
+    final function = lookup(value.name);
+    return _call(
+      function,
+      value.args,
+      () =>
+          'attempt to call a ${_luaType(function)} value '
+          "(global '${value.name}')",
+    );
+  }
 
   @override
   Object? visitCallFieldAccess(CallFieldAccess value) {
@@ -603,12 +611,12 @@ class _Context extends Visitor<Object?> {
     List<Expression> argExprs,
     String Function() error,
   ) {
-    final args = argExprs.map((e) => e.visit(this)).toList();
+    final args = _values(argExprs);
     env._enterCall();
     try {
       final result = _invoke(function, args, error);
-      // When used in expression context, unwrap single-element lists
-      if (function is _LuaFunction && result is List && result.length == 1) {
+      // One value in a list is that value.
+      if (result is List && result.length == 1) {
         return result.first;
       }
       return result;
@@ -841,7 +849,7 @@ Object? _invoke(
   LuaFunction() => function(args),
   LuaExternalObject() => function.call(args),
   _ => throw EvaluationException(
-    error?.call() ?? 'attempt to call a ${function.runtimeType}',
+    error?.call() ?? 'attempt to call a ${_luaType(function)} value',
   ),
 };
 
@@ -949,6 +957,15 @@ class EvaluationException implements Exception {
 
   @override
   String toString() => '$runtimeType: $message';
+}
+
+/// An error raised by a script with `error(value)`, or any runtime error as
+/// `pcall` sees it. [value] is what `pcall` returns: the value given to
+/// `error`, which need not be a string.
+class LuaError extends EvaluationException {
+  final Object? value;
+
+  LuaError(this.value) : super(_luaToString(value));
 }
 
 /// Thrown when an evaluation takes more than [LuaEnv.maxSteps] steps.
@@ -1462,6 +1479,67 @@ TableInstance _createTableLibrary(LuaEnv env) {
         return null;
       },
     });
+}
+
+/// Whether a script may catch [e]: not the step limit, which would otherwise
+/// be no limit, nor failures of the Dart VM itself.
+bool _isCatchable(Object e) => switch (e) {
+  StepLimitException() || StackOverflowError() || OutOfMemoryError() => false,
+  Exception() || Error() => true,
+  _ => false,
+};
+
+/// What `pcall` hands the script for a caught error [e].
+Object? _errorValue(Object e) => switch (e) {
+  LuaError() => e.value,
+  EvaluationException() => e.message,
+  _ => '$e',
+};
+
+// error, assert, pcall, xpcall and select, after Lua 5.4's lbaselib.c.
+Map<String, LuaFunction> _createErrorFunctions(LuaEnv env) {
+  List<Object?> protectedCall(Object? function, List<Object?> args) {
+    try {
+      return env.call(function, args)..insert(0, true);
+    } catch (e) {
+      if (!_isCatchable(e)) rethrow;
+      return [false, _errorValue(e)];
+    }
+  }
+
+  return {
+    'error': (args) => throw LuaError(args.firstOrNull),
+    'assert': (args) {
+      if (args.isEmpty) _badArgument(1, 'assert', 'value expected');
+      if (!_isFalse(args.first)) return args;
+      throw LuaError(args.length > 1 ? args[1] : 'assertion failed!');
+    },
+    'pcall': (args) {
+      if (args.isEmpty) _badArgument(1, 'pcall', 'value expected');
+      return protectedCall(args.first, args.sublist(1));
+    },
+    'xpcall': (args) {
+      if (args.length < 2) _badArgument(2, 'xpcall', 'value expected');
+      final handler = args[1];
+      final result = protectedCall(args.first, args.sublist(2));
+      if (result.first == true) return result;
+      // An error in the handler is an error in error handling, as in Lua.
+      final handled = protectedCall(handler, [result[1]]);
+      return [false, handled.length > 1 ? handled[1] : null];
+    },
+    'select': (args) {
+      final n = args.firstOrNull;
+      final count = args.length - 1;
+      if (n == '#') return count;
+      final i = _intArg(args, 1, 'select');
+      if (i < 0) {
+        if (-i > count) _badArgument(1, 'select', 'index out of range');
+        return args.sublist(args.length + i);
+      }
+      if (i == 0) _badArgument(1, 'select', 'index out of range');
+      return i > count ? <Object?>[] : args.sublist(i);
+    },
+  };
 }
 
 // Create string library table

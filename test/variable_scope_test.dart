@@ -83,14 +83,14 @@ void main() {
       expect(output, contains('loop:'));
     });
 
-    test('variable not found error', () {
+    test('an unknown variable is nil', () {
       final luaCode =
           'function test() return nonexistent_var end; return test()';
 
       final ast = parse(luaCode);
       final env = LuaEnv.withStdlib();
 
-      expect(() => ast.evaluate(env: env), throwsA(isA<EvaluationException>()));
+      expect(ast.evaluate(env: env), isNull);
     });
 
     test('local variable shadows global', () {

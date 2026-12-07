@@ -121,11 +121,8 @@ void main() {
       expect(VarRef('name').evaluate(env: env), 'test');
     });
 
-    test('variable reference error for unknown variable', () {
-      expect(
-        () => VarRef('unknown').evaluate(),
-        throwsA(isA<EvaluationException>()),
-      );
+    test('an unknown variable is nil', () {
+      expect(VarRef('unknown').evaluate(), isNull);
     });
 
     test('local variable assignment', () {
