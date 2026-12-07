@@ -326,8 +326,7 @@ class _Context extends Visitor<Object?> {
       final index = f.index;
       final key =
           f.name ?? (index == null ? ++position : index.visit<Object?>(this));
-      if (key == null) throw EvaluationException('table index is nil');
-      t.fields[key] = f.value.visit(this);
+      t.set(key, f.value.visit(this));
     }
     return t;
   }
@@ -502,17 +501,74 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitAssign(Assign value) {
-    final maxIndex = value.values.length - 1;
-    final values = value.names
-        .mapIndexed(
-          (i, _) => i <= maxIndex ? value.values[i].visit(this) : null,
-        )
-        .toList();
+    final values = _adjust(value.values, value.names.length);
     for (int i = 0; i < value.names.length; i++) {
       final v = values[i];
       _set(value.isLocal, value.names[i], v);
     }
     return values.length == 1 ? values.single : values;
+  }
+
+  @override
+  Object? visitTargetAssign(TargetAssign value) {
+    // Lua 5.4's order: each target's table and key left to right, then the
+    // values, then the stores from right to left.
+    final stores = [
+      for (final target in value.targets)
+        switch (target) {
+          VarRef(:final name) => (Object? v) => _set(false, name, v),
+          FieldAccess() => _storeTo(target.table.visit(this), target.field),
+          Index() => _storeTo(target.table.visit(this), target.key.visit(this)),
+          _ => throw EvaluationException('cannot assign to $target'),
+        },
+    ];
+    final values = _adjust(value.values, stores.length);
+    for (var i = stores.length - 1; i >= 0; i--) {
+      stores[i](values[i]);
+    }
+    return values.length == 1 ? values.single : values;
+  }
+
+  void Function(Object?) _storeTo(Object? table, Object? key) =>
+      (value) => switch (table) {
+        TableInstance() => table.set(key, value),
+        LuaExternalObject() when key is String => table.setProperty(key, value),
+        LuaExternalObject() => throw EvaluationException(
+          'External object index must be a string, got: $key',
+        ),
+        _ => throw EvaluationException(
+          'attempt to index a ${_luaType(table)} value',
+        ),
+      };
+
+  /// Evaluates [expressions] left to right into exactly [count] values: a call
+  /// or `...` in last place gives all its values, elsewhere only its first,
+  /// and missing values are nil.
+  List<Object?> _adjust(List<Expression> expressions, int count) {
+    final values = <Object?>[];
+    for (final (i, e) in expressions.indexed) {
+      final v = e.visit(this);
+      if (v is! List || !isMultiValued(e)) {
+        values.add(v);
+      } else if (i == expressions.length - 1) {
+        values.addAll(v);
+      } else {
+        values.add(v.firstOrNull);
+      }
+    }
+    if (values.length > count) {
+      values.length = count;
+    }
+    while (values.length < count) {
+      values.add(null);
+    }
+    return values;
+  }
+
+  @override
+  Object? visitParen(Paren value) {
+    final v = value.value.visit(this);
+    return v is List ? v.firstOrNull : v;
   }
 
   @override
@@ -794,6 +850,20 @@ class TableInstance {
   TableInstance? metatable;
 
   TableInstance();
+
+  /// Stores [value] under [key] as Lua's `t[key] = value` does: nil removes
+  /// the entry, and a nil or NaN key is an error.
+  void set(Object? key, Object? value) {
+    if (key == null) throw EvaluationException('table index is nil');
+    if (key is double && key.isNaN) {
+      throw EvaluationException('table index is NaN');
+    }
+    if (value == null) {
+      fields.remove(key);
+    } else {
+      fields[key] = value;
+    }
+  }
 
   /// The length `#` gives: a border, the n where `t[n]` is not nil and
   /// `t[n + 1]` is (0 when `t[1]` is nil).

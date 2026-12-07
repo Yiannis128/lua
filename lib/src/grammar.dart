@@ -71,6 +71,8 @@ class LuaGrammarDefinition extends GrammarDefinition {
           return Return(values: stmt.values, comment: commentText);
         } else if (stmt is Call) {
           return Call(stmt.name, stmt.args, comment: commentText);
+        } else if (stmt is TargetAssign) {
+          return TargetAssign(stmt.targets, stmt.values, comment: commentText);
         }
         // For other types, just return the original statement
         return stmt;
@@ -85,6 +87,7 @@ class LuaGrammarDefinition extends GrammarDefinition {
     ref0(returnStatement),
     ref0(breakStatement),
     ref0(assignment),
+    ref0(targetAssignment),
     ref0(callStatement),
   ].toChoiceParser();
 
@@ -335,7 +338,7 @@ class LuaGrammarDefinition extends GrammarDefinition {
     ref0(varRef),
     ref0(variadicArgs),
     (char('(').trim() & ref0(expression) & char(')').trim()).map(
-      (value) => value[1],
+      (value) => isMultiValued(value[1]) ? Paren(value[1]) : value[1],
     ),
   ].toChoiceParser().map((value) => value);
 
@@ -351,6 +354,19 @@ class LuaGrammarDefinition extends GrammarDefinition {
               (value[1] as SeparatedList).elements.cast<String>(),
               (value[3] as SeparatedList).elements.cast<Expression>(),
               isLocal: value[0] != null,
+            ),
+          );
+
+  Parser<TargetAssign> targetAssignment() =>
+      (ref0(postfixExpression)
+                  .where((e) => e is VarRef || e is FieldAccess || e is Index)
+                  .plusSeparated(char(',').trim()) &
+              char('=').trim() &
+              ref0(expression).plusSeparated(char(',').trim()))
+          .map(
+            (value) => TargetAssign(
+              (value[0] as SeparatedList).elements.cast<Expression>(),
+              (value[2] as SeparatedList).elements.cast<Expression>(),
             ),
           );
 

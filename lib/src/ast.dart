@@ -39,6 +39,8 @@ abstract class Visitor<T> {
   T visitBreak(Break value) => visitStatement(value);
   T visitReturn(Return value) => visitStatement(value);
   T visitAssign(Assign value) => visitStatement(value);
+  T visitTargetAssign(TargetAssign value) => visitStatement(value);
+  T visitParen(Paren value) => visitExpression(value);
   T visitCall(Call value) => visitStatement(value);
   T visitCallFieldAccess(CallFieldAccess value) => visitStatement(value);
   T visitCallExpression(CallExpression value) => visitStatement(value);
@@ -217,6 +219,51 @@ class Assign extends Statement {
         values.whereIndexed((i, e) => e == other.values[i]).length ==
             values.length;
   }
+}
+
+/// An assignment whose targets may be fields and indexes as well as names:
+/// `a.b, t[k], x = 1, 2, 3`. Each target is a [VarRef], [FieldAccess] or
+/// [Index].
+class TargetAssign extends Statement {
+  final List<Expression> targets;
+  final List<Expression> values;
+
+  TargetAssign(this.targets, this.values, {super.comment});
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitTargetAssign(this);
+
+  @override
+  int get hashCode => Object.hashAll([...targets, null, ...values]);
+
+  @override
+  bool operator ==(Object other) =>
+      other is TargetAssign &&
+      const ListEquality<Expression>().equals(targets, other.targets) &&
+      const ListEquality<Expression>().equals(values, other.values);
+}
+
+/// Whether [e] can give several values: a call or `...`.
+bool isMultiValued(Expression e) =>
+    e is Call ||
+    e is CallFieldAccess ||
+    e is CallExpression ||
+    e is VariadicArgs;
+
+/// A call or `...` in parentheses, which gives only its first value.
+class Paren extends Expression {
+  final Expression value;
+
+  Paren(this.value, {super.comment});
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitParen(this);
+
+  @override
+  int get hashCode => Object.hash(Paren, value);
+
+  @override
+  bool operator ==(Object other) => other is Paren && value == other.value;
 }
 
 class Call extends Statement implements Expression {

@@ -113,6 +113,24 @@ class _LuaFormatter extends Visitor<_Code> {
   }
 
   @override
+  _Code visitTargetAssign(TargetAssign value) {
+    final code =
+        _Code.compose(
+          '',
+          value.targets.map((e) => e.visit(this)),
+          ', ',
+          '=',
+        ).joinInline(
+          _Code.compose('', value.values.map((e) => e.visit(this)), ', ', ''),
+        );
+    return _addComment(code, value.comment);
+  }
+
+  @override
+  _Code visitParen(Paren value) =>
+      _Code.compose('(', [value.value.visit(this)], '', ')');
+
+  @override
   _Code visitCall(Call value) {
     final code = _Code.compose(
       '${value.name}(',
