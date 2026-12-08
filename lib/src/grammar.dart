@@ -154,6 +154,7 @@ class LuaGrammarDefinition extends GrammarDefinition {
     ref0(ifStatement),
     ref0(whileStatement),
     ref0(repeatStatement),
+    ref0(doStatement),
     ref0(forStatement),
     ref0(returnStatement),
     ref0(breakStatement),
@@ -729,6 +730,11 @@ class LuaGrammarDefinition extends GrammarDefinition {
               token('until'.toParser()) &
               ref0(expression))
           .map((value) => Repeat(value[1] as Block, value[3] as Expression));
+
+  Parser<Do> doStatement() =>
+      (token('do'.toParser()) & ref0(block) & token('end'.toParser())).map(
+        (value) => Do(value[1] as Block),
+      );
 
   Parser<Statement> forStatement() => <Parser<Statement>>[
     ref0(forNumericStatement),

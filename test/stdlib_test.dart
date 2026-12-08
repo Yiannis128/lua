@@ -62,6 +62,17 @@ void main() {
 
         expect(result, null);
       });
+
+      test('getmetatable returns the string metatable', () {
+        final luaCode =
+            'local mt = getmetatable(""); return mt == getmetatable("x"), mt.__index == string';
+
+        final ast = parse(luaCode);
+        final env = LuaEnv.withStdlib();
+        final result = ast.evaluate(env: env);
+
+        expect(result, [true, true]);
+      });
     });
 
     group('math library constants', () {

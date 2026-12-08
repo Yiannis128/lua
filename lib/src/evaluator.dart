@@ -149,8 +149,41 @@ class LuaEnv {
       ..setGlobal('math', _createMathLibrary())
       ..setGlobal('string', string)
       ..setGlobal('table', _createTableLibrary(env));
-    env.builtins!.addAll(_createErrorFunctions(env));
+    env.builtins!
+      ..addAll(_createErrorFunctions(env))
+      ..['getmetatable'] = (args) => env._metatable(args.firstOrNull);
     return env;
+  }
+
+  /// The metatable of [value]: a table's own, or the one strings share.
+  TableInstance? _metatable(Object? value) => switch (value) {
+    TableInstance() => value.metatable,
+    String() => _stringMetatable,
+    _ => null,
+  };
+
+  Object? _metamethod(Object? value, String event) =>
+      _metatable(value)?.fields[event];
+
+  /// Lua's `a < b`, or `a <= b` with [orEqual]: numbers and strings compare
+  /// by value, anything else through a `__lt` (`__le`) of either operand.
+  bool _lessThan(Object? a, Object? b, {bool orEqual = false}) {
+    if (a is num && b is num) return orEqual ? a <= b : a < b;
+    if (a is String && b is String) {
+      final c = a.compareTo(b);
+      return orEqual ? c <= 0 : c < 0;
+    }
+    final event = orEqual ? '__le' : '__lt';
+    final handler = _metamethod(a, event) ?? _metamethod(b, event);
+    if (handler != null) {
+      return !_isFalse(_first(_invokeCounted(handler, [a, b])));
+    }
+    final (ta, tb) = (_luaType(a), _luaType(b));
+    throw EvaluationException(
+      ta == tb
+          ? 'attempt to compare two $ta values'
+          : 'attempt to compare $ta with $tb',
+    );
   }
 
   _Context? _root;
@@ -370,26 +403,21 @@ class _Context extends Visitor<Object?> {
   Object? _index(Object? table, Object? key) {
     // Lua's MAXTAGLOOP: a longer chain of `__index` tables is taken as a loop.
     for (var i = 0; i < 2000; i++) {
-      final Object? handler;
       if (table is TableInstance) {
         final value = table.fields[key];
         if (value != null) return value;
-        handler = table.metatable?.fields['__index'];
-        if (handler == null) return null;
       } else if (table is LuaExternalObject) {
         if (key is String) return table.getProperty(key);
         throw EvaluationException(
           'External object index must be a string, got: $key',
         );
-      } else {
-        handler = table is String
-            ? env._stringMetatable?.fields['__index']
-            : null;
-        if (handler == null) {
-          throw EvaluationException(
-            'attempt to index a ${_luaType(table)} value',
-          );
-        }
+      }
+      final handler = env._metamethod(table, '__index');
+      if (handler == null) {
+        if (table is TableInstance) return null;
+        throw EvaluationException(
+          'attempt to index a ${_luaType(table)} value',
+        );
       }
       if (_isCallable(handler)) {
         return _first(env._invokeCounted(handler, [table, key]));
@@ -461,23 +489,26 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitLess(Less value) =>
-      _lessThan(value.left.visit(this), value.right.visit(this));
+      env._lessThan(value.left.visit(this), value.right.visit(this));
 
   @override
-  Object? visitLessEq(LessEq value) =>
-      _lessThan(value.left.visit(this), value.right.visit(this), orEqual: true);
+  Object? visitLessEq(LessEq value) => env._lessThan(
+    value.left.visit(this),
+    value.right.visit(this),
+    orEqual: true,
+  );
 
   // `a > b` is `b < a`, with a still evaluated first.
   @override
   Object? visitGreater(Greater value) {
     final left = value.left.visit(this);
-    return _lessThan(value.right.visit(this), left);
+    return env._lessThan(value.right.visit(this), left);
   }
 
   @override
   Object? visitGreaterEq(GreaterEq value) {
     final left = value.left.visit(this);
-    return _lessThan(value.right.visit(this), left, orEqual: true);
+    return env._lessThan(value.right.visit(this), left, orEqual: true);
   }
 
   @override
@@ -598,16 +629,36 @@ class _Context extends Visitor<Object?> {
     return values.length == 1 ? values.single : values;
   }
 
-  void _store(Object? table, Object? key, Object? value) => switch (table) {
-    TableInstance() => table.set(key, value),
-    LuaExternalObject() when key is String => table.setProperty(key, value),
-    LuaExternalObject() => throw EvaluationException(
-      'External object index must be a string, got: $key',
-    ),
-    _ => throw EvaluationException(
-      'attempt to index a ${_luaType(table)} value',
-    ),
-  };
+  /// `table[key] = value` as Lua writes it: into a table's own entry if it
+  /// has one, else where its metatable's `__newindex` says, a table to write
+  /// to or a function to call.
+  void _store(Object? table, Object? key, Object? value) {
+    for (var i = 0; i < 2000; i++) {
+      if (table is LuaExternalObject) {
+        if (key is String) return table.setProperty(key, value);
+        throw EvaluationException(
+          'External object index must be a string, got: $key',
+        );
+      }
+      final handler =
+          table is TableInstance &&
+              table.fields[TableInstance._key(key)] != null
+          ? null
+          : env._metamethod(table, '__newindex');
+      if (handler == null) {
+        if (table is TableInstance) return table.set(key, value);
+        throw EvaluationException(
+          'attempt to index a ${_luaType(table)} value',
+        );
+      }
+      if (_isCallable(handler)) {
+        env._invokeCounted(handler, [table, key, value]);
+        return;
+      }
+      table = handler;
+    }
+    throw EvaluationException("'__newindex' chain too long; possibly a loop");
+  }
 
   /// Evaluates [expressions] left to right: a call or `...` in last place
   /// gives all its values, elsewhere only its first.
@@ -1218,28 +1269,13 @@ int _intArg(List<Object?> args, int n, String function, [int? byDefault]) {
       _badArgument(n, function, 'number has no integer representation');
 }
 
-/// Lua's `a < b`, or `a <= b` with [orEqual]: numbers or strings only.
-bool _lessThan(Object? a, Object? b, {bool orEqual = false}) {
-  if (a is num && b is num) return orEqual ? a <= b : a < b;
-  if (a is String && b is String) {
-    final c = a.compareTo(b);
-    return orEqual ? c <= 0 : c < 0;
-  }
-  final (ta, tb) = (_luaType(a), _luaType(b));
-  throw EvaluationException(
-    ta == tb
-        ? 'attempt to compare two $ta values'
-        : 'attempt to compare $ta with $tb',
-  );
-}
-
 // The `table` library, after Lua 5.4's ltablib.c.
 TableInstance _createTableLibrary(LuaEnv env) {
   bool lessThan(Object? a, Object? b, Object? comparator) {
     if (comparator != null) {
       return !_isFalse(_first(env._invokeCounted(comparator, [a, b])));
     }
-    return _lessThan(a, b);
+    return env._lessThan(a, b);
   }
 
   return TableInstance()
@@ -1517,14 +1553,6 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
           ..set(args.elementAtOrNull(1), args.elementAtOrNull(2)),
 
     // Metatable functions
-    'getmetatable': (args) {
-      if (args.isEmpty) return null;
-      final value = args.first;
-      if (value is TableInstance) {
-        return value.metatable;
-      }
-      return null;
-    },
     'setmetatable': (args) {
       if (args.length < 2) return args.isNotEmpty ? args[0] : null;
       final table = args[0];
