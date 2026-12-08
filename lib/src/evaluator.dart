@@ -850,23 +850,14 @@ class _Context extends Visitor<Object?> {
     // Lua's protocol: call f(s, control) until its first value is nil.
     final [f, state, control] = _adjust(value.values, 3);
     var ctl = control;
-    final List<Object?> Function() next = switch (f) {
-      _LuaPairsIterator() => f.next,
-      _LuaIpairsIterator() => f.next,
-      _ => () {
-        final result = env._invokeCounted(f, [state, ctl]);
-        final values = result is List ? result : [result];
-        ctl = values.firstOrNull;
-        return values;
-      },
-    };
-
     while (true) {
-      final result = next();
-      if (result.firstOrNull == null) break;
+      final result = env._invokeCounted(f, [state, ctl]);
+      final values = result is List ? result : [result];
+      ctl = values.firstOrNull;
+      if (ctl == null) break;
       final context = _fork();
       for (var i = 0; i < value.names.length; i++) {
-        context.vars[value.names[i]] = result.elementAtOrNull(i);
+        context.vars[value.names[i]] = values.elementAtOrNull(i);
       }
       try {
         value.block.visit(context);
@@ -985,7 +976,41 @@ class TableInstance {
   final fields = <Object, Object?>{};
   TableInstance? metatable;
 
+  /// The order [next] walks in, fixed when a traversal starts, and each key's
+  /// place in it; null between traversals.
+  List<Object>? _order;
+  Map<Object, int>? _places;
+
   TableInstance();
+
+  /// The entry after [key] as Lua's `next` gives it, the first for nil, and
+  /// null after the last. Entries cleared during a traversal are skipped.
+  (Object, Object)? next(Object? key) {
+    final k = key is double ? _exactInt(key) ?? key : key;
+    // A new traversal, one that did not start here, or a key added since.
+    if (k == null ||
+        _order == null ||
+        _placesInOrder[k] == null && fields.containsKey(k)) {
+      _order = fields.keys.toList();
+      _places = null;
+    }
+    final order = _order!;
+    var start = 0;
+    if (k != null) {
+      final place = _placesInOrder[k];
+      if (place == null) throw EvaluationException("invalid key to 'next'");
+      start = place + 1;
+    }
+    for (var i = start; i < order.length; i++) {
+      final value = fields[order[i]];
+      if (value != null) return (order[i], value);
+    }
+    _order = _places = null;
+    return null;
+  }
+
+  Map<Object, int> get _placesInOrder =>
+      _places ??= {for (final (i, key) in _order!.indexed) key: i};
 
   /// Stores [value] under [key] as Lua's `t[key] = value` does: nil removes
   /// the entry, and a nil or NaN key is an error.
@@ -1193,64 +1218,17 @@ class LuaDartObject extends LuaExternalObject {
 }
 
 /// Standard library functions for Lua
-/// Iterator for pairs() function - iterates over all key-value pairs in a table
-class _LuaPairsIterator {
-  final TableInstance table;
-  int _index = 0;
-
-  _LuaPairsIterator(this.table);
-
-  List<Object?> next() {
-    final entries = table.fields.entries.toList();
-    if (_index >= entries.length) {
-      return [null]; // End of iteration
-    }
-    final entry = entries[_index++];
-    return [entry.key, entry.value];
-  }
+/// Lua's `next(t, key)`: the entry after [key], or nil at the end.
+Object? _next(List<Object?> args) {
+  final entry = _tableArg(args, 1, 'next').next(args.elementAtOrNull(1));
+  return entry == null ? null : [entry.$1, entry.$2];
 }
 
-/// Iterator for ipairs() function - iterates over numeric indices only
-class _LuaIpairsIterator {
-  final TableInstance table;
-  int _index = 1; // Lua arrays start at 1
-
-  _LuaIpairsIterator(this.table);
-
-  List<Object?> next() {
-    final value = table.fields[_index];
-    if (value == null) {
-      return [null]; // End of iteration
-    }
-    return [_index++, value];
-  }
-}
-
-// Helper function for next() implementation
-List<Object?> _nextTableEntry(TableInstance table, Object? currentKey) {
-  final entries = table.fields.entries.toList();
-
-  if (currentKey == null) {
-    // Return first entry if available
-    if (entries.isNotEmpty) {
-      final first = entries.first;
-      return [first.key, first.value];
-    }
-    return [null];
-  }
-
-  // Find current key and return next entry
-  for (int i = 0; i < entries.length; i++) {
-    if (entries[i].key == currentKey) {
-      if (i + 1 < entries.length) {
-        final next = entries[i + 1];
-        return [next.key, next.value];
-      }
-      break;
-    }
-  }
-
-  return [null]; // End of iteration or key not found
+/// The function `ipairs` returns: `t[i + 1]` after index `i`, until a nil.
+Object? _ipairsStep(List<Object?> args) {
+  final i = _intArg(args, 2, 'ipairs') + 1;
+  final value = _tableArg(args, 1, 'ipairs').fields[i];
+  return value == null ? null : [i, value];
 }
 
 // Create math library table
@@ -1594,7 +1572,7 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
       if (value is! TableInstance) {
         throw EvaluationException('pairs() requires a table');
       }
-      return _LuaPairsIterator(value);
+      return [_next, value, null];
     },
     'ipairs': (args) {
       if (args.isEmpty) return null;
@@ -1602,17 +1580,9 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
       if (value is! TableInstance) {
         throw EvaluationException('ipairs() requires a table');
       }
-      return _LuaIpairsIterator(value);
+      return [_ipairsStep, value, 0];
     },
-    'next': (args) {
-      if (args.isEmpty) return null;
-      final table = args.first;
-      if (table is! TableInstance) {
-        throw EvaluationException('next() requires a table');
-      }
-      final key = args.length > 1 ? args[1] : null;
-      return _nextTableEntry(table, key);
-    },
+    'next': _next,
 
     // Raw table access functions
     'rawget': (args) {
