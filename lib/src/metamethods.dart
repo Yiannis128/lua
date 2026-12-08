@@ -261,7 +261,10 @@ Map<String, LuaFunction> _createMetatableFunctions(LuaEnv env) => {
     final results = _asList(env._invokeCounted(handler, [args.first]));
     return [for (var i = 0; i < 3; i++) results.elementAtOrNull(i)];
   },
-  'ipairs': (args) => [env._ipairsStep, _tableArg(args, 1, 'ipairs'), 0],
+  'ipairs': (args) {
+    if (args.isEmpty) _badArgument(1, 'ipairs', 'value expected');
+    return [env._ipairsStep, args.first, 0];
+  },
   'getmetatable': (args) {
     final value = args.firstOrNull;
     return env._metamethod(value, '__metatable') ?? env._metatable(value);

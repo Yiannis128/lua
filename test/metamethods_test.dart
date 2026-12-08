@@ -450,6 +450,16 @@ return table.concat(out, ",")
       expect(result, '1a,2b,3c');
     });
 
+    test('ipairs takes any value it can index', () {
+      final result = run('''
+local n = 0
+for _ in ipairs("abc") do n = n + 1 end
+return n
+''');
+
+      expect(result, 0);
+    });
+
     test('table.concat reads through __index and __len', () {
       final result = run(
         '$proxy return table.concat(proxy, "-"), table.concat(proxy, "", 2)',
