@@ -227,25 +227,23 @@ extension _Metamethods on LuaEnv {
   String _toString(Object? value) {
     if (value is num || value is String) return _luaToString(value);
     final handler = _metamethod(value, '__tostring');
-    if (handler == null) {
-      final name = _metamethod(value, '__name');
-      return name is String
-          ? '$name: ${_address(value!)}'
-          : _luaToString(value);
+    if (handler != null) {
+      final text = _callFirst(handler, [value]);
+      if (text is! String && text is! num) {
+        throw EvaluationException("'__tostring' must return a string");
+      }
+      return _luaToString(text);
     }
-    final text = _callFirst(handler, [value]);
-    if (text is! String && text is! num) {
-      throw EvaluationException("'__tostring' must return a string");
-    }
-    return _luaToString(text);
+    final name = _metamethod(value, '__name');
+    return name is String ? '$name: ${_address(value!)}' : _luaToString(value);
   }
 }
 
 /// The basic functions a metatable changes: `print` and `tostring` honour
 /// `__tostring` and `__name`, `pairs` honours `__pairs`, `ipairs` reads
-/// through `__index`, and `getmetatable` and
-/// `setmetatable` honour a `__metatable` field, which `getmetatable` returns
-/// in place of the metatable and which forbids changing it.
+/// through `__index`, and `getmetatable` and `setmetatable` honour a
+/// `__metatable` field, which `getmetatable` returns in place of the
+/// metatable and which forbids changing it.
 Map<String, LuaFunction> _createMetatableFunctions(LuaEnv env) => {
   'print': (args) {
     env.output.writeLine(args.map(env._toString).join('\t'));

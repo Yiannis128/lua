@@ -1104,7 +1104,6 @@ Object? _next(List<Object?> args) {
   return entry == null ? null : [entry.$1, entry.$2];
 }
 
-/// The function `ipairs` returns: `t[i + 1]` after index `i`, until a nil.
 // Create math library table
 /// Results `table.unpack` may return at once, Lua's `LUAI_MAXSTACK`.
 const _maxUnpack = 1000000;
@@ -1187,6 +1186,7 @@ TableInstance _createTableLibrary(LuaEnv env) {
             ? ''
             : _strArg(args, 2, 'concat');
         final first = _intArg(args, 3, 'concat', 1);
+        // `#t` only when no end is given: __len may have effects.
         final last = args.elementAtOrNull(3) == null
             ? env._integerLength(t)
             : _intArg(args, 4, 'concat');

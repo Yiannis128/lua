@@ -566,7 +566,7 @@ String _strFormat(LuaEnv env, List<Object?> args) {
         out.write(
           f.pad(
             v is TableInstance || _isCallable(v)
-                ? '0x${v.hashCode.toRadixString(16).padLeft(8, '0')}'
+                ? '0x${_address(v!).padLeft(8, '0')}'
                 : '(null)',
           ),
         );
