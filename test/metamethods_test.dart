@@ -119,4 +119,153 @@ return t <= t
       );
     });
   });
+
+  group('__eq', () {
+    const point = '''
+local mt = {__eq = function(a, b) return a.x == b.x end}
+local function p(x) return setmetatable({x = x}, mt) end
+''';
+
+    test('== and ~= use it for two tables', () {
+      final result = run(
+        '$point return p(1) == p(1), p(1) == p(2), p(1) ~= p(1)',
+      );
+
+      expect(result, [true, false, false]);
+    });
+
+    test('a table never equals another type', () {
+      final result = run('$point return p(1) == 1, p(1) ~= "x"');
+
+      expect(result, [false, true]);
+    });
+
+    test('the same table is equal without calling it', () {
+      final result = run('''
+local t = setmetatable({}, {__eq = function() error("called") end})
+return t == t
+''');
+
+      expect(result, true);
+    });
+  });
+
+  group('__concat', () {
+    test('is used when an operand is not a string or number', () {
+      final result = run('''
+local mt = {__concat = function(a, b)
+  local function s(v) return type(v) == "table" and v.name or v end
+  return s(a) .. s(b)
+end}
+local t = setmetatable({name = "t"}, mt)
+return t .. "!", "<" .. t, 1 .. t .. 2
+''');
+
+      expect(result, ['t!', '<t', '1t2']);
+    });
+
+    test('is right associative', () {
+      final result = run('''
+local log = {}
+local mt = {__concat = function(a, b)
+  log[#log + 1] = type(a) .. "," .. type(b)
+  return "x"
+end}
+local t = setmetatable({}, mt)
+local r = "a" .. "b" .. t
+return r, log[1], log[2]
+''');
+
+      expect(result, ['ax', 'string,table', null]);
+    });
+
+    test('without one is an error', () {
+      expect(
+        () => run('return "a" .. {}'),
+        throwsA(
+          isA<EvaluationException>().having(
+            (e) => e.message,
+            'message',
+            'attempt to concatenate a table value',
+          ),
+        ),
+      );
+    });
+  });
+
+  group('__len', () {
+    test('# uses it for a table', () {
+      final result = run('''
+local t = setmetatable({1, 2, 3}, {__len = function(t) return 42 end})
+return #t
+''');
+
+      expect(result, 42);
+    });
+
+    test('a string ignores it', () {
+      final result = run('return #"abc"');
+
+      expect(result, 3);
+    });
+  });
+
+  group('__call', () {
+    test('a table is called with itself first', () {
+      final result = run('''
+local counter = setmetatable({n = 10}, {__call = function(self, k) return self.n + k end})
+return counter(5)
+''');
+
+      expect(result, 15);
+    });
+
+    test('a callable table works as a method and an iterator', () {
+      final result = run('''
+local step = setmetatable({}, {__call = function(_, limit, i)
+  if i < limit then return i + 1 end
+end})
+local sum = 0
+for i in step, 3, 0 do sum = sum + i end
+local obj = {f = setmetatable({}, {__call = function(_, self) return self.v end}), v = 7}
+return sum, obj:f(), pcall(step, 1, 0)
+''');
+
+      expect(result, [6, 7, true, 1]);
+    });
+
+    test('a table without one is an error', () {
+      expect(
+        () => run('local t = {}; t()'),
+        throwsA(isA<EvaluationException>()),
+      );
+    });
+  });
+
+  group('__metatable', () {
+    test('getmetatable returns it in place of the metatable', () {
+      final result = run('''
+local t = setmetatable({}, {__metatable = "locked"})
+return getmetatable(t)
+''');
+
+      expect(result, 'locked');
+    });
+
+    test('setmetatable refuses to change a protected metatable', () {
+      expect(
+        () => run('''
+local t = setmetatable({}, {__metatable = false})
+setmetatable(t, {})
+'''),
+        throwsA(
+          isA<EvaluationException>().having(
+            (e) => e.message,
+            'message',
+            'cannot change a protected metatable',
+          ),
+        ),
+      );
+    });
+  });
 }

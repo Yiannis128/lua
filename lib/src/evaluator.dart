@@ -7,6 +7,7 @@ import 'package:lua/src/number.dart';
 
 part 'lmathlib.dart';
 part 'lstrlib.dart';
+part 'metamethods.dart';
 
 extension EvaluateExt on Ast {
   Object? evaluate({LuaEnv? env}) {
@@ -151,39 +152,8 @@ class LuaEnv {
       ..setGlobal('table', _createTableLibrary(env));
     env.builtins!
       ..addAll(_createErrorFunctions(env))
-      ..['getmetatable'] = (args) => env._metatable(args.firstOrNull);
+      ..addAll(_createMetatableFunctions(env));
     return env;
-  }
-
-  /// The metatable of [value]: a table's own, or the one strings share.
-  TableInstance? _metatable(Object? value) => switch (value) {
-    TableInstance() => value.metatable,
-    String() => _stringMetatable,
-    _ => null,
-  };
-
-  Object? _metamethod(Object? value, String event) =>
-      _metatable(value)?.fields[event];
-
-  /// Lua's `a < b`, or `a <= b` with [orEqual]: numbers and strings compare
-  /// by value, anything else through a `__lt` (`__le`) of either operand.
-  bool _lessThan(Object? a, Object? b, {bool orEqual = false}) {
-    if (a is num && b is num) return orEqual ? a <= b : a < b;
-    if (a is String && b is String) {
-      final c = a.compareTo(b);
-      return orEqual ? c <= 0 : c < 0;
-    }
-    final event = orEqual ? '__le' : '__lt';
-    final handler = _metamethod(a, event) ?? _metamethod(b, event);
-    if (handler != null) {
-      return !_isFalse(_first(_invokeCounted(handler, [a, b])));
-    }
-    final (ta, tb) = (_luaType(a), _luaType(b));
-    throw EvaluationException(
-      ta == tb
-          ? 'attempt to compare two $ta values'
-          : 'attempt to compare $ta with $tb',
-    );
   }
 
   _Context? _root;
@@ -481,14 +451,12 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  Object? visitEquals(Equals value) {
-    return value.left.visit(this) == value.right.visit(this);
-  }
+  Object? visitEquals(Equals value) =>
+      env._equals(value.left.visit(this), value.right.visit(this));
 
   @override
-  Object? visitNotEquals(NotEquals value) {
-    return value.left.visit(this) != value.right.visit(this);
-  }
+  Object? visitNotEquals(NotEquals value) =>
+      !env._equals(value.left.visit(this), value.right.visit(this));
 
   @override
   Object? visitLess(Less value) =>
@@ -514,20 +482,11 @@ class _Context extends Visitor<Object?> {
     return env._lessThan(value.right.visit(this), left, orEqual: true);
   }
 
+  // `..` is right associative: `a .. b .. c` is `a .. (b .. c)`.
   @override
   Object? visitConcatenate(Concatenate value) {
-    final out = StringBuffer();
-    for (final e in value.values) {
-      final v = e.visit(this);
-      if (v is! String && v is! num) {
-        throw EvaluationException(
-          'attempt to concatenate a ${_luaType(v)} value',
-        );
-      }
-      out.write(_luaToString(v));
-      env._checkLength(out.length);
-    }
-    return out.toString();
+    final values = [for (final e in value.values) e.visit(this)];
+    return values.reversed.reduce((right, left) => env._concat(left, right));
   }
 
   @override
@@ -783,17 +742,7 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  Object? visitLength(Length value) {
-    final v = value.value.visit(this);
-    if (v is TableInstance) {
-      return v.length;
-    } else if (v is String) {
-      return v.length;
-    }
-    throw EvaluationException(
-      'attempt to get length of a ${_luaType(v)} value',
-    );
-  }
+  Object? visitLength(Length value) => env._length(value.value.visit(this));
 
   @override
   Object? visitIf(If value) {
@@ -972,19 +921,6 @@ Object? _runOutermost(Object? Function() body) {
     throw EvaluationException('break outside a loop');
   }
 }
-
-Object? _invoke(
-  Object? function,
-  List<Object?> args, [
-  String Function()? error,
-]) => switch (function) {
-  _LuaFunction() => function.call(args),
-  LuaFunction() => function(args),
-  LuaExternalObject() => function.call(args),
-  _ => throw EvaluationException(
-    error?.call() ?? 'attempt to call a ${_luaType(function)} value',
-  ),
-};
 
 bool _isCallable(Object? f) =>
     f is _LuaFunction || f is LuaFunction || f is LuaExternalObject;
@@ -1278,7 +1214,7 @@ int _intArg(List<Object?> args, int n, String function, [int? byDefault]) {
 TableInstance _createTableLibrary(LuaEnv env) {
   bool lessThan(Object? a, Object? b, Object? comparator) {
     if (comparator != null) {
-      return !_isFalse(_first(env._invokeCounted(comparator, [a, b])));
+      return env._test(comparator, a, b);
     }
     return env._lessThan(a, b);
   }
@@ -1556,21 +1492,6 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
     'rawset': (args) =>
         _tableArg(args, 1, 'rawset')
           ..set(args.elementAtOrNull(1), args.elementAtOrNull(2)),
-
-    // Metatable functions
-    'setmetatable': (args) {
-      if (args.length < 2) return args.isNotEmpty ? args[0] : null;
-      final table = args[0];
-      final metatable = args[1];
-      if (table is! TableInstance) {
-        throw EvaluationException('setmetatable() requires a table');
-      }
-      if (metatable != null && metatable is! TableInstance) {
-        throw EvaluationException('metatable must be a table or nil');
-      }
-      table.metatable = metatable as TableInstance?;
-      return table;
-    },
   };
 }
 

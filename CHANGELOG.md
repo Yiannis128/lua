@@ -29,6 +29,7 @@
  - `next` and `pairs` take constant time per step (`TableInstance.next`), and an entry cleared during a traversal is skipped. `pairs` and `ipairs` return the Lua protocol (`next, t, nil`).
  - A call gives one value wherever one is expected (`f() + 1`, `{x = f()}`, `f():m()`). `until` sees the body's locals. Comparing other types than two numbers or two strings is a Lua error. `string.sub`, `byte`, `rep` and `char` follow Lua's argument rules (`rep` takes a separator).
  - `do ... end` blocks parse. The `__newindex`, `__lt` and `__le` metamethods (`table.sort` honours `__lt`), and `getmetatable` returns the string metatable for a string.
+ - The `__eq`, `__concat`, `__len` and `__call` metamethods, and `__metatable`, which `getmetatable` returns and which stops `setmetatable`. `..` is right associative.
  - An integral float table key is the integer (`t[1.0]` is `t[1]`). Concatenating a non-string, non-number is an error.
 
 ## 0.2.0
