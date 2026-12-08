@@ -1,7 +1,10 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:lua/src/ast.dart';
+
+part 'lstrlib.dart';
 
 extension EvaluateExt on Ast {
   Object? evaluate({LuaEnv? env}) {
@@ -181,6 +184,21 @@ class LuaEnv {
   void _charge(int steps) {
     _steps += steps;
     if (_steps > (maxSteps ?? _noLimit)) throw StepLimitException(maxSteps!);
+  }
+
+  /// Calls [function] from inside a running script, counting the call
+  /// toward [maxSteps] and [maxCallDepth].
+  Object? _invokeCounted(
+    Object? function,
+    List<Object?> args, [
+    String Function()? error,
+  ]) {
+    _enterCall();
+    try {
+      return _invoke(function, args, error);
+    } finally {
+      _depth--;
+    }
   }
 
   void _enterCall() {
@@ -611,18 +629,10 @@ class _Context extends Visitor<Object?> {
     List<Expression> argExprs,
     String Function() error,
   ) {
-    final args = _values(argExprs);
-    env._enterCall();
-    try {
-      final result = _invoke(function, args, error);
-      // One value in a list is that value.
-      if (result is List && result.length == 1) {
-        return result.first;
-      }
-      return result;
-    } finally {
-      env._depth--;
-    }
+    final result = env._invokeCounted(function, _values(argExprs), error);
+    // One value in a list is that value.
+    if (result is List && result.length == 1) return result.first;
+    return result;
   }
 
   @override
@@ -732,29 +742,26 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitForEach(ForEach value) {
-    if (value.values.length != 1) {
-      throw EvaluationException(
-        'For-in loops currently support only single iterator expression',
-      );
-    }
-
-    final iterator = value.values.first.visit(this);
-    final List<Object?> Function() next = switch (iterator) {
-      _LuaPairsIterator() => iterator.next,
-      _LuaIpairsIterator() => iterator.next,
-      _ => throw EvaluationException(
-        'For-in loop requires an iterator (use pairs() or ipairs())',
-      ),
+    // Lua's protocol: call f(s, control) until its first value is nil.
+    final [f, state, control] = _adjust(value.values, 3);
+    var ctl = control;
+    final List<Object?> Function() next = switch (f) {
+      _LuaPairsIterator() => f.next,
+      _LuaIpairsIterator() => f.next,
+      _ => () {
+        final result = env._invokeCounted(f, [state, ctl]);
+        final values = result is List ? result : [result];
+        ctl = values.firstOrNull;
+        return values;
+      },
     };
 
     final context = _fork();
     while (true) {
       final result = next();
-      if (result.length == 1 && result[0] == null) {
-        break; // End of iteration
-      }
-      for (int i = 0; i < value.names.length && i < result.length; i++) {
-        context.vars[value.names[i]] = result[i];
+      if (result.firstOrNull == null) break;
+      for (var i = 0; i < value.names.length; i++) {
+        context.vars[value.names[i]] = result.elementAtOrNull(i);
       }
       try {
         value.block.visit(context);
@@ -852,6 +859,9 @@ Object? _invoke(
     error?.call() ?? 'attempt to call a ${_luaType(function)} value',
   ),
 };
+
+bool _isCallable(Object? f) =>
+    f is _LuaFunction || f is LuaFunction || f is LuaExternalObject;
 
 class TableInstance {
   final fields = <Object, Object?>{};
@@ -1591,24 +1601,10 @@ TableInstance _createStringLibrary(LuaEnv env) {
       if (start > end) return '';
       return str.substring(start, end);
     },
-    'find': (List<Object?> args) {
-      if (args.length < 2) return null;
-      final str = args[0];
-      final pattern = args[1];
-      if (str is! String || pattern is! String) {
-        throw EvaluationException('string.find requires two strings');
-      }
-
-      int startPos = 0;
-      if (args.length > 2 && args[2] is int) {
-        startPos = (args[2] as int) - 1; // Convert to 0-based
-        startPos = startPos.clamp(0, str.length);
-      }
-
-      final index = str.indexOf(pattern, startPos);
-      if (index == -1) return null;
-      return [index + 1, index + pattern.length]; // Convert back to 1-based
-    },
+    'find': (List<Object?> args) => _strFind(env, args, find: true),
+    'match': (List<Object?> args) => _strFind(env, args, find: false),
+    'gmatch': (List<Object?> args) => _strGmatch(env, args),
+    'gsub': (List<Object?> args) => _strGsub(env, args),
     'rep': (List<Object?> args) {
       if (args.length < 2) return '';
       final str = args[0];
@@ -1659,40 +1655,7 @@ TableInstance _createStringLibrary(LuaEnv env) {
 
       return str.codeUnitAt(pos);
     },
-    'format': (List<Object?> args) {
-      // Simplified format implementation - just basic %s, %d, %f support
-      if (args.isEmpty) return '';
-      final format = args[0];
-      if (format is! String) {
-        throw EvaluationException('string.format requires a format string');
-      }
-
-      String result = format;
-      int argIndex = 1;
-
-      result = result.replaceAllMapped(RegExp('%[sdqfg]'), (match) {
-        if (argIndex < args.length) {
-          final arg = args[argIndex++];
-          switch (match.group(0)) {
-            case '%s':
-              return _luaToString(arg);
-            case '%d':
-              if (arg is num) return arg.toInt().toString();
-              return '0';
-            case '%f':
-            case '%g':
-              if (arg is num) return arg.toString();
-              return '0';
-            case '%q':
-              if (arg is String) return '"${arg.replaceAll('"', r'\"')}"';
-              return _luaToString(arg);
-          }
-        }
-        return match.group(0) ?? '';
-      });
-
-      return result.replaceAll('%%', '%');
-    },
+    'format': (List<Object?> args) => _strFormat(env, args),
   });
   return stringTable;
 }

@@ -11,6 +11,9 @@
  - `parse` throws `LuaParseException` (a `FormatException` with `line` and `column`) at the innermost statement that failed, rather than at the top-level one. Breaking: it no longer throws petitparser's `ParserException`.
  - `error`, `assert`, `pcall`, `xpcall`, `select`; errors a script raises reach the host as `LuaError` (its `value` is what `error` was given). `pcall` cannot catch `StepLimitException`. Error messages carry no source position.
  - Reading an unknown global gives nil. A call as the last argument, return value or constructor field gives all its values.
+ - Lua patterns, ported from lstrlib.c: `string.find` (with `plain`), `string.match`, `string.gmatch`, `string.gsub` (string, table or function replacement). Matching spends steps, so a pathological pattern stops at the step limit.
+ - `string.format` follows C's printf for `%d %i %c %o %x %X %e %E %f %F %g %G %a %A %s %q %p`, with flags, width and precision.
+ - `for ... in` takes any iterator function, with Lua's state and control values.
 
 ## 0.2.0
 
