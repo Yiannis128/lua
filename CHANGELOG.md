@@ -14,6 +14,12 @@
  - Lua patterns, ported from lstrlib.c: `string.find` (with `plain`), `string.match`, `string.gmatch`, `string.gsub` (string, table or function replacement). Matching spends steps, so a pathological pattern stops at the step limit.
  - `string.format` follows C's printf for `%d %i %c %o %x %X %e %E %f %F %g %G %a %A %s %q %p`, with flags, width and precision.
  - `for ... in` takes any iterator function, with Lua's state and control values.
+ - Integers and floats are distinct, as in Lua 5.4: `+ - *` keep integers (wrapping on overflow), `/` and `^` give floats, `//` and `%` floor, and `tostring` writes floats with `%.14g` (`1.0`, `1e+15`). Breaking: `10 / 2` prints `5.0`.
+ - `//`, `& | ~ << >>` and unary `~`, at Lua 5.4's precedence; `2^-1` and repeated unary operators parse.
+ - Numerals: hex, exponents, hex floats (`0x1p4`), `.5` and `5.`; strings that read as numbers take part in arithmetic.
+ - `math` after lmathlib.c: `type`, `tointeger`, `ult`, `maxinteger`, `mininteger`, `atan(y, x)`, `log(x, base)`, `randomseed`, and `floor`/`ceil` returning integers. `tonumber(s, base)`.
+ - The numeric `for` loops over integers when start and step are integers, without overflowing at the limits.
+ - An integral float table key is the integer (`t[1.0]` is `t[1]`). Concatenating a non-string, non-number is an error.
 
 ## 0.2.0
 

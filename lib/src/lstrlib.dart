@@ -497,12 +497,8 @@ String _strFormat(LuaEnv env, List<Object?> args) {
   }
 
   double number() {
-    final v = next();
-    final n = v is String ? num.tryParse(v.trim()) : v;
-    if (n is! num) {
-      _badArgument(arg, 'format', 'number expected, got ${_luaType(v)}');
-    }
-    return n.toDouble();
+    next();
+    return _floatArg(args, arg, 'format');
   }
 
   for (var i = 0; i < format.length; i++) {
@@ -763,7 +759,7 @@ String _quoted(Object? v, int arg) {
       return (out..write('"')).toString();
     case int():
       // The smallest integer has no positive twin to negate.
-      return v == -0x8000000000000000 ? '0x8000000000000000' : '$v';
+      return v == minInteger ? '0x8000000000000000' : '$v';
     case double():
       if (v == double.infinity) return '1e9999';
       if (v == double.negativeInfinity) return '-1e9999';

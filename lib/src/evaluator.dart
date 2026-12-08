@@ -3,7 +3,9 @@ import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:lua/src/ast.dart';
+import 'package:lua/src/number.dart';
 
+part 'lmathlib.dart';
 part 'lstrlib.dart';
 
 extension EvaluateExt on Ast {
@@ -419,8 +421,7 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitNegative(Negative value) {
-    final v = value.value.visit(this);
-    return -(v as num);
+    return _negate(value.value.visit(this));
   }
 
   @override
@@ -469,7 +470,13 @@ class _Context extends Visitor<Object?> {
   Object? visitConcatenate(Concatenate value) {
     final out = StringBuffer();
     for (final e in value.values) {
-      out.write(e.visit(this));
+      final v = e.visit(this);
+      if (v is! String && v is! num) {
+        throw EvaluationException(
+          'attempt to concatenate a ${_luaType(v)} value',
+        );
+      }
+      out.write(_luaToString(v));
       env._checkLength(out.length);
     }
     return out.toString();
@@ -477,37 +484,65 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitAdd(Add value) {
-    return value.values
-        .map((e) => e.visit(this) as num)
-        .reduce((sum, e) => sum + e);
+    final values = value.values;
+    var sum = values.first.visit(this);
+    for (var i = 1; i < values.length; i++) {
+      sum = _add(sum, values[i].visit(this));
+    }
+    return sum;
   }
 
   @override
-  Object? visitSubtract(Subtract value) {
-    return (value.left.visit(this) as num) - (value.right.visit(this) as num);
-  }
+  Object? visitSubtract(Subtract value) =>
+      _subtract(value.left.visit(this), value.right.visit(this));
 
   @override
   Object? visitMultiply(Multiply value) {
-    return value.values
-        .map((e) => e.visit(this) as num)
-        .reduce((prod, e) => prod * e);
+    final values = value.values;
+    var product = values.first.visit(this);
+    for (var i = 1; i < values.length; i++) {
+      product = _multiply(product, values[i].visit(this));
+    }
+    return product;
   }
 
   @override
-  Object? visitDivide(Divide value) {
-    return (value.left.visit(this) as num) / (value.right.visit(this) as num);
-  }
+  Object? visitDivide(Divide value) =>
+      _divide(value.left.visit(this), value.right.visit(this));
 
   @override
-  Object? visitModulo(Modulo value) {
-    return (value.left.visit(this) as num) % (value.right.visit(this) as num);
-  }
+  Object? visitModulo(Modulo value) =>
+      _modulo(value.left.visit(this), value.right.visit(this));
 
   @override
-  Object? visitExponent(Exponent value) {
-    return pow(value.left.visit(this) as num, value.right.visit(this) as num);
-  }
+  Object? visitExponent(Exponent value) =>
+      _power(value.left.visit(this), value.right.visit(this));
+
+  @override
+  Object? visitFloorDivide(FloorDivide value) =>
+      _floorDivide(value.left.visit(this), value.right.visit(this));
+
+  @override
+  Object? visitBitAnd(BitAnd value) => _bits(value, (a, b) => a & b);
+
+  @override
+  Object? visitBitOr(BitOr value) => _bits(value, (a, b) => a | b);
+
+  @override
+  Object? visitBitXor(BitXor value) => _bits(value, (a, b) => a ^ b);
+
+  @override
+  Object? visitShiftLeft(ShiftLeft value) => _bits(value, _shiftLeft);
+
+  @override
+  Object? visitShiftRight(ShiftRight value) =>
+      _bits(value, (a, b) => _shiftLeft(a, -b));
+
+  int _bits(BinaryNumberOp op, int Function(int, int) f) =>
+      f(_bitOperand(op.left.visit(this)), _bitOperand(op.right.visit(this)));
+
+  @override
+  Object? visitBitNot(BitNot value) => ~_bitOperand(value.value.visit(this));
 
   @override
   Object? visitDo(Do value) {
@@ -715,26 +750,54 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitFor(For value) {
-    final initValue = value.init.visit(this) as num;
-    final stopValue = value.stop.visit(this) as num;
-    final incrementValue = value.increment?.visit(this) as num? ?? 1;
-    if (incrementValue == 0) {
-      throw EvaluationException("'for' step is zero");
+    num number(Expression? e, String what, [num byDefault = 1]) {
+      if (e == null) return byDefault;
+      final v = e.visit(this);
+      return _toNumber(v) ??
+          (throw EvaluationException("'for' $what must be a number"));
     }
-    final ascending = incrementValue > 0;
 
-    Object? lastValue;
+    final init = number(value.init, 'initial value');
+    final limit = number(value.stop, 'limit');
+    final step = number(value.increment, 'step');
+    if (step == 0) throw EvaluationException("'for' step is zero");
+
     final forked = _fork();
-    for (
-      num i = initValue;
-      ascending ? i <= stopValue : i >= stopValue;
-      i += incrementValue
-    ) {
+    Object? lastValue;
+    bool run(num i) {
       forked.vars[value.name] = i;
       try {
         lastValue = value.block.visit(forked);
+        return true;
       } on _BreakException {
-        break;
+        return false;
+      }
+    }
+
+    if (init is int && step is int) {
+      // Lua 5.4's integer loop: the limit floored (or ceiled) to an integer,
+      // and no step past it, so it cannot overflow.
+      final int last;
+      if (limit is int) {
+        last = limit;
+      } else if (limit.isNaN) {
+        return null;
+      } else {
+        final d = step > 0 ? limit.floorToDouble() : limit.ceilToDouble();
+        final fit = _exactInt(d);
+        // Past every integer: the loop runs to the end, or not at all.
+        if (fit == null && (d > 0) != (step > 0)) return null;
+        last = fit ?? (d > 0 ? maxInteger : minInteger);
+      }
+      if (step > 0 ? init > last : init < last) return null;
+      for (var i = init; run(i); i += step) {
+        final left = step > 0 ? last - i : i - last; // as unsigned
+        if (_unsignedLess(left, step > 0 ? step : -step)) break;
+      }
+    } else {
+      final (i0, l, s) = (init.toDouble(), limit.toDouble(), step.toDouble());
+      for (var i = i0; s > 0 ? i <= l : i >= l; i += s) {
+        if (!run(i)) break;
       }
     }
     return lastValue;
@@ -876,10 +939,12 @@ class TableInstance {
     if (key is double && key.isNaN) {
       throw EvaluationException('table index is NaN');
     }
+    // A float key with an integral value is that integer, as in Lua.
+    final k = key is double ? _exactInt(key) ?? key : key;
     if (value == null) {
-      fields.remove(key);
+      fields.remove(k);
     } else {
-      fields[key] = value;
+      fields[k] = value;
     }
   }
 
@@ -1169,186 +1234,6 @@ List<Object?> _nextTableEntry(TableInstance table, Object? currentKey) {
 }
 
 // Create math library table
-TableInstance _createMathLibrary() {
-  final mathTable = TableInstance();
-  mathTable.fields.addAll({
-    // Constants
-    'pi': pi,
-    'huge': double.infinity,
-
-    // Basic arithmetic functions
-    'abs': (List<Object?> args) {
-      if (args.isEmpty) return 0;
-      final value = args.first;
-      if (value is num) return value.abs();
-      throw EvaluationException('math.abs requires a number');
-    },
-    'ceil': (List<Object?> args) {
-      if (args.isEmpty) return 0;
-      final value = args.first;
-      if (value is num) return value.ceil();
-      throw EvaluationException('math.ceil requires a number');
-    },
-    'floor': (List<Object?> args) {
-      if (args.isEmpty) return 0;
-      final value = args.first;
-      if (value is num) return value.floor();
-      throw EvaluationException('math.floor requires a number');
-    },
-    'max': (List<Object?> args) {
-      if (args.isEmpty) return double.negativeInfinity;
-      num maxVal = double.negativeInfinity;
-      for (final arg in args) {
-        if (arg is num) {
-          if (arg > maxVal) maxVal = arg;
-        } else {
-          throw EvaluationException('math.max requires numbers');
-        }
-      }
-      return maxVal;
-    },
-    'min': (List<Object?> args) {
-      if (args.isEmpty) return double.infinity;
-      num minVal = double.infinity;
-      for (final arg in args) {
-        if (arg is num) {
-          if (arg < minVal) minVal = arg;
-        } else {
-          throw EvaluationException('math.min requires numbers');
-        }
-      }
-      return minVal;
-    },
-
-    // Power and logarithm functions
-    'pow': (List<Object?> args) {
-      if (args.length < 2) return 1;
-      final base = args[0];
-      final exponent = args[1];
-      if (base is num && exponent is num) {
-        return pow(base, exponent);
-      }
-      throw EvaluationException('math.pow requires two numbers');
-    },
-    'sqrt': (List<Object?> args) {
-      if (args.isEmpty) return 0;
-      final value = args.first;
-      if (value is num) return sqrt(value);
-      throw EvaluationException('math.sqrt requires a number');
-    },
-    'log': (List<Object?> args) {
-      if (args.isEmpty) return double.nan;
-      final value = args.first;
-      if (value is num) {
-        if (args.length > 1) {
-          final base = args[1];
-          if (base is num) {
-            return log(value) / log(base);
-          }
-        }
-        return log(value);
-      }
-      throw EvaluationException('math.log requires a number');
-    },
-    'exp': (List<Object?> args) {
-      if (args.isEmpty) return 1;
-      final value = args.first;
-      if (value is num) return exp(value);
-      throw EvaluationException('math.exp requires a number');
-    },
-
-    // Trigonometric functions
-    'sin': (List<Object?> args) {
-      if (args.isEmpty) return 0;
-      final value = args.first;
-      if (value is num) return sin(value);
-      throw EvaluationException('math.sin requires a number');
-    },
-    'cos': (List<Object?> args) {
-      if (args.isEmpty) return 1;
-      final value = args.first;
-      if (value is num) return cos(value);
-      throw EvaluationException('math.cos requires a number');
-    },
-    'tan': (List<Object?> args) {
-      if (args.isEmpty) return 0;
-      final value = args.first;
-      if (value is num) return tan(value);
-      throw EvaluationException('math.tan requires a number');
-    },
-    'asin': (List<Object?> args) {
-      if (args.isEmpty) return 0;
-      final value = args.first;
-      if (value is num) return asin(value);
-      throw EvaluationException('math.asin requires a number');
-    },
-    'acos': (List<Object?> args) {
-      if (args.isEmpty) return pi / 2;
-      final value = args.first;
-      if (value is num) return acos(value);
-      throw EvaluationException('math.acos requires a number');
-    },
-    'atan': (List<Object?> args) {
-      if (args.isEmpty) return 0;
-      final value = args.first;
-      if (value is num) return atan(value);
-      throw EvaluationException('math.atan requires a number');
-    },
-    'atan2': (List<Object?> args) {
-      if (args.length < 2) return 0;
-      final y = args[0];
-      final x = args[1];
-      if (y is num && x is num) return atan2(y, x);
-      throw EvaluationException('math.atan2 requires two numbers');
-    },
-
-    // Rounding functions
-    'fmod': (List<Object?> args) {
-      if (args.length < 2) return 0;
-      final x = args[0];
-      final y = args[1];
-      if (x is num && y is num) return x % y;
-      throw EvaluationException('math.fmod requires two numbers');
-    },
-    'modf': (List<Object?> args) {
-      if (args.isEmpty) return [0, 0];
-      final value = args.first;
-      if (value is num) {
-        final intPart = value.truncate();
-        final fracPart = value - intPart;
-        return [intPart, fracPart];
-      }
-      throw EvaluationException('math.modf requires a number');
-    },
-
-    // Random functions
-    'random': (List<Object?> args) {
-      final random = Random();
-      if (args.isEmpty) {
-        return random.nextDouble();
-      } else if (args.length == 1) {
-        final max = args[0];
-        if (max is int && max > 0) {
-          return random.nextInt(max) + 1; // Lua random(n) returns 1 to n
-        }
-      } else if (args.length >= 2) {
-        final min = args[0];
-        final max = args[1];
-        if (min is int && max is int && min <= max) {
-          return random.nextInt(max - min + 1) + min;
-        }
-      }
-      throw EvaluationException('math.random requires valid integer arguments');
-    },
-    'randomseed': (List<Object?> args) {
-      // Note: Dart's Random doesn't support setting seed after creation
-      // This is a simplified implementation
-      return null;
-    },
-  });
-  return mathTable;
-}
-
 /// Results `table.unpack` may return at once, Lua's `LUAI_MAXSTACK`.
 const _maxUnpack = 1000000;
 
@@ -1367,13 +1252,9 @@ TableInstance _tableArg(List<Object?> args, int n, String function) {
 int _intArg(List<Object?> args, int n, String function, [int? byDefault]) {
   final arg = args.elementAtOrNull(n - 1);
   if (arg == null && byDefault != null) return byDefault;
-  final v = arg is String ? num.tryParse(arg.trim()) : arg;
-  if (v is! num) {
-    _badArgument(n, function, 'number expected, got ${_luaType(arg)}');
-  }
-  if (v is int) return v;
-  if (v.isFinite && v == v.truncateToDouble()) return v.toInt();
-  _badArgument(n, function, 'number has no integer representation');
+  final v = _numArg(args, n, function);
+  return _exactInt(v) ??
+      _badArgument(n, function, 'number has no integer representation');
 }
 
 // The `table` library, after Lua 5.4's ltablib.c.
@@ -1674,14 +1555,16 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
       return _luaToString(args.first);
     },
     'tonumber': (args) {
-      if (args.isEmpty) return null;
-      final value = args.first;
-      if (value is num) return value;
-      if (value is String) {
-        final parsed = num.tryParse(value);
-        return parsed;
+      if (args.isEmpty) _badArgument(1, 'tonumber', 'value expected');
+      final base = args.length > 1 ? args[1] : null;
+      if (base == null) return _toNumber(args.first);
+      final b = _intArg(args, 2, 'tonumber');
+      final s = args.first;
+      if (s is! String) {
+        _badArgument(1, 'tonumber', 'string expected, got ${_luaType(s)}');
       }
-      return null;
+      if (b < 2 || b > 36) _badArgument(2, 'tonumber', 'base out of range');
+      return luaParseInteger(s, b);
     },
 
     // Table iteration functions
@@ -1729,9 +1612,7 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
       if (table is! TableInstance) {
         throw EvaluationException('rawset() requires a table');
       }
-      if (key != null) {
-        table.fields[key] = value;
-      }
+      table.set(key, value);
       return table;
     },
 
@@ -1774,9 +1655,7 @@ String _luaToString(Object? value) {
   if (value == null) return 'nil';
   if (value is bool) return value.toString();
   if (value is num) {
-    if (value is int) return value.toString();
-    if (value == value.toInt()) return value.toInt().toString();
-    return value.toString();
+    return value is int ? '$value' : _floatToString(value as double);
   }
   if (value is String) return value;
   if (value is TableInstance) {

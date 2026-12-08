@@ -1,4 +1,5 @@
 import 'package:lua/src/ast.dart';
+import 'package:lua/src/number.dart';
 import 'package:petitparser/core.dart';
 import 'package:petitparser/definition.dart';
 import 'package:petitparser/parser.dart';
@@ -240,45 +241,63 @@ class LuaGrammarDefinition extends GrammarDefinition {
     });
   }
 
-  // Level 3: ==, ~=, <, <=, >, >= (comparison)
-  Parser<Expression> comparisonExpression() {
-    return ref0(concatenationExpression)
-        .seq(
-          (token('=='.toParser()) |
-                  token('~='.toParser()) |
-                  token('<='.toParser()) |
-                  token('>='.toParser()) |
-                  token('<'.toParser()) |
-                  token('>'.toParser()))
-              .seq(ref0(concatenationExpression))
-              .optional(),
-        )
-        .map((value) {
-          final left = value[0] as Expression;
-          final right = value[1] as List?;
-          if (right == null) return left;
+  // Level 3: ==, ~=, <, <=, >, >= (comparison, left associative)
+  Parser<Expression> comparisonExpression() => _leftAssociative(
+    ref0(bitOrExpression),
+    token('=='.toParser()) |
+        token('~='.toParser()) |
+        token('<='.toParser()) |
+        token('>='.toParser()) |
+        token(char('<') & char('<').not()) |
+        token(char('>') & char('>').not()),
+    (op, left, right) => switch (op) {
+      '==' => Equals(left, right),
+      '~=' => NotEquals(left, right),
+      '<' => Less(left, right),
+      '<=' => LessEq(left, right),
+      '>' => Greater(left, right),
+      _ => GreaterEq(left, right),
+    },
+  );
 
-          final op = right[0] as String;
-          final rightExpr = right[1] as Expression;
+  // Lua 5.4's bitwise levels, between comparison and concatenation.
+  Parser<Expression> bitOrExpression() => _leftAssociative(
+    ref0(bitXorExpression),
+    token(char('|')),
+    (_, left, right) => BitOr(left, right),
+  );
 
-          switch (op) {
-            case '==':
-              return Equals(left, rightExpr);
-            case '~=':
-              return NotEquals(left, rightExpr);
-            case '<':
-              return Less(left, rightExpr);
-            case '<=':
-              return LessEq(left, rightExpr);
-            case '>':
-              return Greater(left, rightExpr);
-            case '>=':
-              return GreaterEq(left, rightExpr);
-            default:
-              throw FormatException('Unknown comparison operator: $op');
-          }
-        });
-  }
+  Parser<Expression> bitXorExpression() => _leftAssociative(
+    ref0(bitAndExpression),
+    token(char('~') & char('=').not()),
+    (_, left, right) => BitXor(left, right),
+  );
+
+  Parser<Expression> bitAndExpression() => _leftAssociative(
+    ref0(shiftExpression),
+    token(char('&')),
+    (_, left, right) => BitAnd(left, right),
+  );
+
+  Parser<Expression> shiftExpression() => _leftAssociative(
+    ref0(concatenationExpression),
+    token('<<'.toParser() | '>>'.toParser()),
+    (op, left, right) =>
+        op == '<<' ? ShiftLeft(left, right) : ShiftRight(left, right),
+  );
+
+  /// [operand] separated by [operator], folded from the left by [build].
+  Parser<Expression> _leftAssociative(
+    Parser<Expression> operand,
+    Parser operator,
+    Expression Function(String op, Expression left, Expression right) build,
+  ) => operand.seq(operator.seq(operand).star()).map((value) {
+    var result = value[0] as Expression;
+    for (final List op in value[1] as List) {
+      result = build(op[0] as String, result, op[1] as Expression);
+    }
+    return result;
+  });
 
   // Level 4: .. (concatenation - right associative)
   Parser<Expression> concatenationExpression() {
@@ -295,104 +314,57 @@ class LuaGrammarDefinition extends GrammarDefinition {
     });
   }
 
-  // Level 5: +, - (addition, subtraction)
-  Parser<Expression> additiveExpression() {
-    // Use negative lookahead to prevent matching '--' as subtraction
-    final subtractOp = (char('-') & char('-').not()).flatten().trim();
-    return ref0(multiplicativeExpression)
-        .seq(
-          (char('+').trim() | subtractOp)
-              .seq(ref0(multiplicativeExpression))
-              .star(),
-        )
-        .map((value) {
-          Expression result = value[0] as Expression;
-          final ops = value[1] as List;
+  // Level 5: +, -
+  Parser<Expression> additiveExpression() => _leftAssociative(
+    ref0(multiplicativeExpression),
+    // `--` starts a comment.
+    token(char('+') | char('-') & char('-').not()),
+    (op, left, right) => op == '+' ? Add([left, right]) : Subtract(left, right),
+  );
 
-          for (final List op in ops) {
-            final operator = op[0] as String;
-            final right = op[1] as Expression;
+  // Level 6: *, /, //, %
+  Parser<Expression> multiplicativeExpression() => _leftAssociative(
+    ref0(unaryExpression),
+    token(char('*') | '//'.toParser() | char('/') | char('%')),
+    (op, left, right) => switch (op) {
+      '*' => Multiply([left, right]),
+      '/' => Divide(left, right),
+      '//' => FloorDivide(left, right),
+      _ => Modulo(left, right),
+    },
+  );
 
-            if (operator == '+') {
-              result = Add([result, right]);
-            } else {
-              result = Subtract(result, right);
-            }
-          }
-          return result;
-        });
-  }
-
-  // Level 6: *, /, % (multiplication, division, modulo)
-  Parser<Expression> multiplicativeExpression() {
-    return ref0(unaryExpression)
-        .seq(
-          (char('*').trim() | char('/').trim() | char('%').trim())
-              .seq(ref0(unaryExpression))
-              .star(),
-        )
-        .map((value) {
-          Expression result = value[0] as Expression;
-          final ops = value[1] as List;
-
-          for (final List op in ops) {
-            final operator = op[0] as String;
-            final right = op[1] as Expression;
-
-            switch (operator) {
-              case '*':
-                result = Multiply([result, right]);
-                break;
-              case '/':
-                result = Divide(result, right);
-                break;
-              case '%':
-                result = Modulo(result, right);
-                break;
-            }
-          }
-          return result;
-        });
-  }
-
-  // Level 7: not, -, # (unary operators)
+  // Level 7: not, -, #, ~ (unary operators, which may repeat)
   Parser<Expression> unaryExpression() {
-    // Use negative lookahead to prevent matching '--' as unary minus
-    final unaryMinusOp = (char('-') & char('-').not()).flatten().trim();
-    return (token('not'.toParser()) | unaryMinusOp | char('#').trim())
-        .optional()
-        .seq(ref0(exponentiationExpression))
-        .map((value) {
-          final op = value[0] as String?;
-          final expr = value[1] as Expression;
-
-          if (op == null) return expr;
-
-          switch (op) {
-            case 'not':
-              return Not(expr);
-            case '-':
-              return Negative(expr);
-            case '#':
-              return Length(expr);
-            default:
-              return expr;
-          }
-        });
-  }
-
-  // Level 8: ^ (exponentiation - right associative)
-  Parser<Expression> exponentiationExpression() {
-    return ref0(postfixExpression).plusSeparated(char('^').trim()).map((value) {
-      if (value.elements.length == 1) return value.elements.single;
-      // Right associative - build tree from right to left
-      Expression result = value.elements.last;
-      for (int i = value.elements.length - 2; i >= 0; i--) {
-        result = Exponent(value.elements[i], result);
+    final op =
+        token('not'.toParser() & word().not()) |
+        // `--` starts a comment, `~=` is a comparison.
+        token(char('-') & char('-').not()) |
+        token(char('~') & char('=').not()) |
+        token(char('#'));
+    return op.star().seq(ref0(exponentiationExpression)).map((value) {
+      var expr = value[1] as Expression;
+      for (final o in (value[0] as List).reversed) {
+        expr = switch (o) {
+          'not' => Not(expr),
+          '-' => Negative(expr),
+          '~' => BitNot(expr),
+          _ => Length(expr),
+        };
       }
-      return result;
+      return expr;
     });
   }
+
+  // Level 8: ^ (right associative, binding tighter than a unary operator on
+  // its left but not on its right: -2^2 is -4, 2^-1 is 0.5)
+  Parser<Expression> exponentiationExpression() => ref0(postfixExpression)
+      .seq(token(char('^')).seq(ref0(unaryExpression)).optional())
+      .map((value) {
+        final right = value[1] as List?;
+        if (right == null) return value[0] as Expression;
+        return Exponent(value[0] as Expression, right[1] as Expression);
+      });
 
   Parser<Expression> atomicExpression() => <Parser<Expression>>[
     ref0(nil),
@@ -443,9 +415,22 @@ class LuaGrammarDefinition extends GrammarDefinition {
         .cast<Statement>();
   }
 
-  Parser<Number> number() => token(
-    (digit().plus() & (char('.') & digit().plus()).optional()).flatten(),
-  ).map((value) => Number(num.parse(value)));
+  Parser<Number> number() {
+    final exponent = anyOf('+-').optional() & digit().plus();
+    final hex =
+        char('0') &
+        anyOf('xX') &
+        pattern('0-9a-fA-F.').plus() &
+        (anyOf('pP') & exponent).optional();
+    final decimal =
+        (digit().plus() & (char('.') & digit().star()).optional() |
+            char('.') & digit().plus()) &
+        (anyOf('eE') & exponent).optional();
+    return token(hex | decimal)
+        .map((s) => luaParseNumber(s as String))
+        .where((n) => n != null)
+        .map((n) => Number(n!));
+  }
 
   Parser<LuaString> string() =>
       (ref0(doubleQuotedString) | ref0(singleQuotedString) | ref0(longString))
@@ -516,7 +501,8 @@ class LuaGrammarDefinition extends GrammarDefinition {
       '...'.toParser().trim().map((value) => const VariadicArgs());
 
   Parser<String> name() => allowedChars().plusString();
-  Parser<String> allowedChars() => anyCharExcept('[](){}:<!=>".\'+-*/% \t\n,');
+  Parser<String> allowedChars() =>
+      anyCharExcept('[](){}:<!=>".\'+-*/%&|~^# \t\n,');
 
   Parser<Table> table() =>
       (char('{').trim() &

@@ -22,6 +22,13 @@ abstract class Visitor<T> {
   T visitDivide(Divide value) => visitExpression(value);
   T visitModulo(Modulo value) => visitExpression(value);
   T visitExponent(Exponent value) => visitExpression(value);
+  T visitFloorDivide(FloorDivide value) => visitExpression(value);
+  T visitBitAnd(BitAnd value) => visitExpression(value);
+  T visitBitOr(BitOr value) => visitExpression(value);
+  T visitBitXor(BitXor value) => visitExpression(value);
+  T visitShiftLeft(ShiftLeft value) => visitExpression(value);
+  T visitShiftRight(ShiftRight value) => visitExpression(value);
+  T visitBitNot(BitNot value) => visitExpression(value);
 
   T visitBlock(Block value) => visitAst(value);
   T visitVarRef(VarRef value) => visitExpression(value);
@@ -927,22 +934,11 @@ class Add extends Expression<num> {
   }
 }
 
-class Subtract extends Expression<num> {
-  final Expression left;
-  final Expression right;
-
-  Subtract(this.left, this.right, {super.comment});
+class Subtract extends BinaryNumberOp {
+  Subtract(super.left, super.right, {super.comment});
 
   @override
   T visit<T>(Visitor<T> visitor) => visitor.visitSubtract(this);
-
-  @override
-  int get hashCode => Object.hash(left, right);
-
-  @override
-  bool operator ==(Object other) {
-    return other is Subtract && left == other.left && right == other.right;
-  }
 }
 
 class Multiply extends Expression<num> {
@@ -965,58 +961,107 @@ class Multiply extends Expression<num> {
   }
 }
 
-class Divide extends Expression<num> {
-  final Expression left;
-  final Expression right;
-
-  Divide(this.left, this.right, {super.comment});
+class Divide extends BinaryNumberOp {
+  Divide(super.left, super.right, {super.comment});
 
   @override
   T visit<T>(Visitor<T> visitor) => visitor.visitDivide(this);
-
-  @override
-  int get hashCode => Object.hash(left, right);
-
-  @override
-  bool operator ==(Object other) {
-    return other is Divide && left == other.left && right == other.right;
-  }
 }
 
-class Modulo extends Expression<num> {
-  final Expression left;
-  final Expression right;
-
-  Modulo(this.left, this.right, {super.comment});
+class Modulo extends BinaryNumberOp {
+  Modulo(super.left, super.right, {super.comment});
 
   @override
   T visit<T>(Visitor<T> visitor) => visitor.visitModulo(this);
-
-  @override
-  int get hashCode => Object.hash(left, right);
-
-  @override
-  bool operator ==(Object other) {
-    return other is Modulo && left == other.left && right == other.right;
-  }
 }
 
-class Exponent extends Expression<num> {
+/// A binary operator on numbers, equal to another of its kind with equal
+/// operands.
+abstract class BinaryNumberOp extends Expression<num> {
   final Expression left;
   final Expression right;
 
-  Exponent(this.left, this.right, {super.comment});
+  BinaryNumberOp(this.left, this.right, {super.comment});
+
+  @override
+  int get hashCode => Object.hash(runtimeType, left, right);
+
+  @override
+  bool operator ==(Object other) =>
+      other.runtimeType == runtimeType &&
+      other is BinaryNumberOp &&
+      left == other.left &&
+      right == other.right;
+}
+
+/// `//`
+class FloorDivide extends BinaryNumberOp {
+  FloorDivide(super.left, super.right, {super.comment});
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitFloorDivide(this);
+}
+
+/// `&`
+class BitAnd extends BinaryNumberOp {
+  BitAnd(super.left, super.right, {super.comment});
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitBitAnd(this);
+}
+
+/// `|`
+class BitOr extends BinaryNumberOp {
+  BitOr(super.left, super.right, {super.comment});
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitBitOr(this);
+}
+
+/// Binary `~`
+class BitXor extends BinaryNumberOp {
+  BitXor(super.left, super.right, {super.comment});
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitBitXor(this);
+}
+
+/// `<<`
+class ShiftLeft extends BinaryNumberOp {
+  ShiftLeft(super.left, super.right, {super.comment});
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitShiftLeft(this);
+}
+
+/// `>>`
+class ShiftRight extends BinaryNumberOp {
+  ShiftRight(super.left, super.right, {super.comment});
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitShiftRight(this);
+}
+
+/// Unary `~`
+class BitNot extends Expression<num> {
+  final Expression value;
+  BitNot(this.value, {super.comment});
+
+  @override
+  int get hashCode => Object.hash(BitNot, value);
+
+  @override
+  bool operator ==(Object other) => other is BitNot && value == other.value;
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitBitNot(this);
+}
+
+class Exponent extends BinaryNumberOp {
+  Exponent(super.left, super.right, {super.comment});
 
   @override
   T visit<T>(Visitor<T> visitor) => visitor.visitExponent(this);
-
-  @override
-  int get hashCode => Object.hash(left, right);
-
-  @override
-  bool operator ==(Object other) {
-    return other is Exponent && left == other.left && right == other.right;
-  }
 }
 
 class VarRef<E> extends Expression<E> {

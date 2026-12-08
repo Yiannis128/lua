@@ -384,8 +384,11 @@ class _LuaFormatter extends Visitor<_Code> {
   }
 
   @override
-  _Code visitNegative(Negative value) =>
-      value.value.visit(this).prefixFirst('-');
+  _Code visitNegative(Negative value) {
+    final code = value.value.visit(this);
+    // `--` would start a comment.
+    return code.prefixFirst(code.lines.first.startsWith('-') ? '- ' : '-');
+  }
 
   @override
   _Code visitLength(Length value) => value.value.visit(this).prefixFirst('#');
@@ -439,6 +442,30 @@ class _LuaFormatter extends Visitor<_Code> {
   @override
   _Code visitExponent(Exponent value) =>
       _visitBinOp(value.left, '^', value.right);
+
+  @override
+  _Code visitFloorDivide(FloorDivide value) =>
+      _visitBinOp(value.left, '//', value.right);
+
+  @override
+  _Code visitBitAnd(BitAnd value) => _visitBinOp(value.left, '&', value.right);
+
+  @override
+  _Code visitBitOr(BitOr value) => _visitBinOp(value.left, '|', value.right);
+
+  @override
+  _Code visitBitXor(BitXor value) => _visitBinOp(value.left, '~', value.right);
+
+  @override
+  _Code visitShiftLeft(ShiftLeft value) =>
+      _visitBinOp(value.left, '<<', value.right);
+
+  @override
+  _Code visitShiftRight(ShiftRight value) =>
+      _visitBinOp(value.left, '>>', value.right);
+
+  @override
+  _Code visitBitNot(BitNot value) => value.value.visit(this).prefixFirst('~');
 
   @override
   _Code visitSingleLineComment(SingleLineComment value) =>
