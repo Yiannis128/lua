@@ -21,6 +21,8 @@
  - The numeric `for` loops over integers when start and step are integers, without overflowing at the limits.
  - Method calls `obj:m(...)`, also on strings (`s:upper()`), the `__index` metamethod, and `function a.b.c()` / `function a.b:m()` (`MethodCall`, `TableFunctionDef`).
  - A field access followed by trailing whitespace at the end of a chunk parses.
+ - `and` and `or` give the operand that decides, as in Lua (`t.n or 0`), rather than a boolean.
+ - A condition, and `not`, take only the first value of a call.
  - An integral float table key is the integer (`t[1.0]` is `t[1]`). Concatenating a non-string, non-number is an error.
 
 ## 0.2.0

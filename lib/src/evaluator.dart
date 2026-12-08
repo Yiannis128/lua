@@ -400,31 +400,38 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  bool visitAnd(And value) {
+  Object? visitAnd(And value) {
+    Object? v;
     for (final i in value.items) {
-      final v = i.visit(this);
+      v = _firstValue(i);
       if (_isFalse(v)) {
-        return false;
+        return v;
       }
     }
-    return true;
+    return v;
   }
 
   @override
-  bool visitOr(Or value) {
+  Object? visitOr(Or value) {
+    Object? v;
     for (final i in value.items) {
-      final v = i.visit(this);
+      v = _firstValue(i);
       if (!_isFalse(v)) {
-        return true;
+        return v;
       }
     }
-    return false;
+    return v;
+  }
+
+  /// [e]'s value, truncated to its first if it gives several.
+  Object? _firstValue(Expression e) {
+    final v = e.visit(this);
+    return v is List && isMultiValued(e) ? v.firstOrNull : v;
   }
 
   @override
   bool visitNot(Not value) {
-    final v = value.value.visit(this);
-    return _isFalse(v);
+    return _isFalse(_firstValue(value.value));
   }
 
   @override
@@ -644,10 +651,7 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  Object? visitParen(Paren value) {
-    final v = value.value.visit(this);
-    return v is List ? v.firstOrNull : v;
-  }
+  Object? visitParen(Paren value) => _firstValue(value.value);
 
   @override
   Object? visitCall(Call value) {
@@ -705,7 +709,7 @@ class _Context extends Visitor<Object?> {
   Object? visitWhile(While value) {
     Object? lastValue;
     for (;;) {
-      final expr = value.condition.visit(this);
+      final expr = _firstValue(value.condition);
       if (_isFalse(expr)) {
         return lastValue;
       }
@@ -726,7 +730,7 @@ class _Context extends Visitor<Object?> {
       } on _BreakException {
         return lastValue;
       }
-      final expr = value.condition.visit(this);
+      final expr = _firstValue(value.condition);
       if (!_isFalse(expr)) {
         return lastValue;
       }
@@ -746,7 +750,7 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitIf(If value) {
-    final condition = value.condition.visit(this);
+    final condition = _firstValue(value.condition);
     if (!_isFalse(condition)) {
       final result = value.block.visit(_fork());
       if (result is List && result.length == 1) {
@@ -757,7 +761,7 @@ class _Context extends Visitor<Object?> {
 
     if (value.elseIfs != null) {
       for (final elseIf in value.elseIfs!) {
-        final elseIfCondition = elseIf.condition.visit(this);
+        final elseIfCondition = _firstValue(elseIf.condition);
         if (!_isFalse(elseIfCondition)) {
           final result = elseIf.block.visit(_fork());
           if (result is List && result.length == 1) {
