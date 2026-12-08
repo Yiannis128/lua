@@ -24,7 +24,7 @@
  - `and` and `or` give the operand that decides, as in Lua (`t.n or 0`), rather than a boolean.
  - A condition, and `not`, take only the first value of a call.
  - `local x` without a value, and declaring a local again in the same scope. Each loop iteration has its own variables.
- - Reserved words (`end`, `function`, ...) are not names.
+ - Reserved words (`end`, `function`, ...) are not names, and a name that starts with one (`done`, `ending`) is not read as the keyword.
  - Tables are equal only to themselves, as in Lua, and are keys by identity. Breaking: `TableInstance` no longer compares by contents.
  - `next` and `pairs` take constant time per step (`TableInstance.next`), and an entry cleared during a traversal is skipped. `pairs` and `ipairs` return the Lua protocol (`next, t, nil`).
  - A call gives one value wherever one is expected (`f() + 1`, `{x = f()}`, `f():m()`). `until` sees the body's locals. Comparing other types than two numbers or two strings is a Lua error. `string.sub`, `byte`, `rep` and `char` follow Lua's argument rules (`rep` takes a separator).

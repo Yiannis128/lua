@@ -85,6 +85,9 @@ class LuaGrammarDefinition extends GrammarDefinition {
   Parser<Block> start() => ref0(block).end();
   Parser token(Parser parser) => parser.flatten().trim();
 
+  /// [name] as a whole word, not the start of a name such as `done`.
+  Parser keyword(String name) => token(name.toParser() & word().not());
+
   Parser<Block> block() {
     // Context-aware block parser that stops at terminating keywords
     final separator = (char(';') | char('\n')).star();
@@ -95,7 +98,7 @@ class LuaGrammarDefinition extends GrammarDefinition {
       'else',
       'elseif',
       'until',
-    ].map((keyword) => keyword.toParser().trim()).toList();
+    ].map(keyword).toList();
 
     final terminator = terminators.toChoiceParser();
 
@@ -253,9 +256,7 @@ class LuaGrammarDefinition extends GrammarDefinition {
 
   // Level 1: or (logical or)
   Parser<Expression> orExpression() {
-    return ref0(andExpression).plusSeparated(token('or'.toParser())).map((
-      value,
-    ) {
+    return ref0(andExpression).plusSeparated(keyword('or')).map((value) {
       if (value.elements.length == 1) return value.elements.single;
       return Or(value.elements.cast<Expression>());
     });
@@ -263,9 +264,9 @@ class LuaGrammarDefinition extends GrammarDefinition {
 
   // Level 2: and (logical and)
   Parser<Expression> andExpression() {
-    return ref0(
-      comparisonExpression,
-    ).plusSeparated(token('and'.toParser())).map((value) {
+    return ref0(comparisonExpression).plusSeparated(keyword('and')).map((
+      value,
+    ) {
       if (value.elements.length == 1) return value.elements.single;
       return And(value.elements.cast<Expression>());
     });
@@ -367,7 +368,7 @@ class LuaGrammarDefinition extends GrammarDefinition {
   // Level 7: not, -, #, ~ (unary operators, which may repeat)
   Parser<Expression> unaryExpression() {
     final op =
-        token('not'.toParser() & word().not()) |
+        keyword('not') |
         // `--` starts a comment, `~=` is a comparison.
         token(char('-') & char('-').not()) |
         token(char('~') & char('=').not()) |
@@ -412,7 +413,7 @@ class LuaGrammarDefinition extends GrammarDefinition {
   ].toChoiceParser().map((value) => value);
 
   Parser<Assign> assignment() =>
-      (token('local'.toParser()).optional() &
+      (keyword('local').optional() &
               ref0(name).trim().plusSeparated(char(',').trim()) &
               (char('=').trim() &
                       ref0(expression).plusSeparated(char(',').trim()))
@@ -687,13 +688,13 @@ class LuaGrammarDefinition extends GrammarDefinition {
   Parser<String> identifier() => pattern('a-zA-Z_').plus().flatten().trim();
 
   Parser<If> ifStatement() =>
-      (token('if'.toParser()) &
+      (keyword('if') &
               ref0(expression) &
-              token('then'.toParser()) &
+              keyword('then') &
               ref0(block) &
               ref0(elseIfParts).optional() &
               ref0(elsePart).optional() &
-              token('end'.toParser()))
+              keyword('end'))
           .map(
             (value) => If(
               value[1] as Expression,
@@ -706,35 +707,26 @@ class LuaGrammarDefinition extends GrammarDefinition {
   Parser<List<ElseIf>> elseIfParts() => ref0(elseIfPart).plus();
 
   Parser<ElseIf> elseIfPart() =>
-      (token('elseif'.toParser()) &
-              ref0(expression) &
-              token('then'.toParser()) &
-              ref0(block))
+      (keyword('elseif') & ref0(expression) & keyword('then') & ref0(block))
           .map((value) => ElseIf(value[1] as Expression, value[3] as Block));
 
-  Parser<Block> elsePart() => (token('else'.toParser()) & ref0(block)).map(
-    (value) => value[1] as Block,
-  );
+  Parser<Block> elsePart() =>
+      (keyword('else') & ref0(block)).map((value) => value[1] as Block);
 
   Parser<While> whileStatement() =>
-      (token('while'.toParser()) &
+      (keyword('while') &
               ref0(expression) &
-              token('do'.toParser()) &
+              keyword('do') &
               ref0(block) &
-              token('end'.toParser()))
+              keyword('end'))
           .map((value) => While(value[1] as Expression, value[3] as Block));
 
   Parser<Repeat> repeatStatement() =>
-      (token('repeat'.toParser()) &
-              ref0(block) &
-              token('until'.toParser()) &
-              ref0(expression))
+      (keyword('repeat') & ref0(block) & keyword('until') & ref0(expression))
           .map((value) => Repeat(value[1] as Block, value[3] as Expression));
 
-  Parser<Do> doStatement() =>
-      (token('do'.toParser()) & ref0(block) & token('end'.toParser())).map(
-        (value) => Do(value[1] as Block),
-      );
+  Parser<Do> doStatement() => (keyword('do') & ref0(block) & keyword('end'))
+      .map((value) => Do(value[1] as Block));
 
   Parser<Statement> forStatement() => <Parser<Statement>>[
     ref0(forNumericStatement),
@@ -742,16 +734,16 @@ class LuaGrammarDefinition extends GrammarDefinition {
   ].toChoiceParser();
 
   Parser<For> forNumericStatement() =>
-      (token('for'.toParser()) &
+      (keyword('for') &
               ref0(name) &
               char('=').trim() &
               ref0(expression) &
               char(',').trim() &
               ref0(expression) &
               (char(',').trim() & ref0(expression)).optional() &
-              token('do'.toParser()) &
+              keyword('do') &
               ref0(block) &
-              token('end'.toParser()))
+              keyword('end'))
           .map(
             (value) => For(
               name: value[1] as String,
@@ -763,13 +755,13 @@ class LuaGrammarDefinition extends GrammarDefinition {
           );
 
   Parser<ForEach> forInStatement() =>
-      (token('for'.toParser()) &
+      (keyword('for') &
               ref0(nameList) &
-              token('in'.toParser()) &
+              keyword('in') &
               ref0(expressionList) &
-              token('do'.toParser()) &
+              keyword('do') &
               ref0(block) &
-              token('end'.toParser()))
+              keyword('end'))
           .map(
             (value) => ForEach(
               value[1] as List<String>,
@@ -787,14 +779,14 @@ class LuaGrammarDefinition extends GrammarDefinition {
   ).plusSeparated(char(',').trim()).map((v) => v.elements.cast<Expression>());
 
   Parser<FunctionDef> functionDef() =>
-      (token('local'.toParser()).optional() &
-              token('function'.toParser()) &
+      (keyword('local').optional() &
+              keyword('function') &
               token(ref0(name)) &
               char('(') &
               ref0(paramList) &
               char(')') &
               ref0(block) &
-              token('end'.toParser()))
+              keyword('end'))
           .map((value) {
             final paramList = value[4] as ParameterList;
             return FunctionDef(
@@ -807,14 +799,14 @@ class LuaGrammarDefinition extends GrammarDefinition {
           });
 
   Parser<TableFunctionDef> tableFunctionDef() =>
-      (token('function'.toParser()) &
+      (keyword('function') &
               ref0(name).plusSeparated(char('.').trim()) &
               (char(':').trim() & ref0(name)).optional() &
               char('(').trim() &
               ref0(paramList) &
               char(')') &
               ref0(block) &
-              token('end'.toParser()))
+              keyword('end'))
           .map((value) {
             final names = (value[1] as SeparatedList).elements.cast<String>();
             final method = value[2] as List?;
@@ -832,12 +824,12 @@ class LuaGrammarDefinition extends GrammarDefinition {
           .where((def) => def.path.isNotEmpty);
 
   Parser<InlineFunction> inlineFunction() =>
-      (token('function'.toParser()) &
+      (keyword('function') &
               char('(') &
               ref0(paramList) &
               char(')') &
               ref0(block) &
-              token('end'.toParser()))
+              keyword('end'))
           .map((value) {
             final paramList = value[2] as ParameterList;
             return InlineFunction(paramList.parameters, value[4] as Block);
@@ -857,7 +849,7 @@ class LuaGrammarDefinition extends GrammarDefinition {
           .cast<ParameterList>();
 
   Parser<Return> returnStatement() =>
-      (token('return'.toParser()) &
+      (keyword('return') &
               ref0(expression).plusSeparated(char(',').trim()).optional())
           .map(
             (value) => Return(
@@ -865,14 +857,11 @@ class LuaGrammarDefinition extends GrammarDefinition {
             ),
           );
 
-  Parser<Break> breakStatement() =>
-      token('break'.toParser()).map((value) => Break());
+  Parser<Break> breakStatement() => keyword('break').map((value) => Break());
 
-  Parser<Nil> nil() => token('nil'.toParser()).map((value) => Nil());
-  Parser<Bool> boolTrue() =>
-      token('true'.toParser()).map((value) => Bool(true));
-  Parser<Bool> boolFalse() =>
-      token('false'.toParser()).map((value) => Bool(false));
+  Parser<Nil> nil() => keyword('nil').map((value) => Nil());
+  Parser<Bool> boolTrue() => keyword('true').map((value) => Bool(true));
+  Parser<Bool> boolFalse() => keyword('false').map((value) => Bool(false));
 
   Parser<SingleLineComment> singleLineComment() =>
       ('--'.toParser() &

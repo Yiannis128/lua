@@ -39,6 +39,18 @@ return sum
       expect(result, 6);
     });
 
+    test('names starting with a keyword are names', () {
+      final result = parse('''
+local done, ending, breakfast = 0, 0, 0
+if true then done = 1 end
+do ending = 2 end
+while true do breakfast = 3 break end
+return done, ending, breakfast
+''').evaluate();
+
+      expect(result, [1, 2, 3]);
+    });
+
     test('formats back to the same code', () {
       const code = 'do\n  local x=1\nend';
 
