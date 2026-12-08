@@ -19,6 +19,8 @@
  - Numerals: hex, exponents, hex floats (`0x1p4`), `.5` and `5.`; strings that read as numbers take part in arithmetic.
  - `math` after lmathlib.c: `type`, `tointeger`, `ult`, `maxinteger`, `mininteger`, `atan(y, x)`, `log(x, base)`, `randomseed`, and `floor`/`ceil` returning integers. `tonumber(s, base)`.
  - The numeric `for` loops over integers when start and step are integers, without overflowing at the limits.
+ - Method calls `obj:m(...)`, also on strings (`s:upper()`), the `__index` metamethod, and `function a.b.c()` / `function a.b:m()` (`MethodCall`, `TableFunctionDef`).
+ - A field access followed by trailing whitespace at the end of a chunk parses.
  - An integral float table key is the integer (`t[1.0]` is `t[1]`). Concatenating a non-string, non-number is an error.
 
 ## 0.2.0

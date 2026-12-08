@@ -129,6 +129,13 @@ class LuaGrammarDefinition extends GrammarDefinition {
           return Call(stmt.name, stmt.args, comment: commentText);
         } else if (stmt is TargetAssign) {
           return TargetAssign(stmt.targets, stmt.values, comment: commentText);
+        } else if (stmt is MethodCall) {
+          return MethodCall(
+            stmt.object,
+            stmt.method,
+            stmt.args,
+            comment: commentText,
+          );
         }
         // For other types, just return the original statement
         return stmt;
@@ -136,6 +143,7 @@ class LuaGrammarDefinition extends GrammarDefinition {
 
   Parser<Statement> basicStatement() => <Parser<Statement>>[
     ref0(functionDef),
+    ref0(tableFunctionDef),
     ref0(ifStatement),
     ref0(whileStatement),
     ref0(repeatStatement),
@@ -198,13 +206,27 @@ class LuaGrammarDefinition extends GrammarDefinition {
                     }
                   },
                 ),
+            // Method call: expr:name(args)
+            (char(':').trim() &
+                    ref0(name) &
+                    char('(').trim() &
+                    ref0(expression).starSeparated(char(',').trim()) &
+                    char(')').trim())
+                .map(
+                  (value) =>
+                      (Expression base) => MethodCall(
+                        base,
+                        value[1] as String,
+                        (value[3] as SeparatedList).elements.cast<Expression>(),
+                      ),
+                ),
             // Index access: expr[key]
             (char('[').trim() & ref0(expression) & char(']').trim()).map(
               (value) =>
                   (Expression base) => Index(base, value[1] as Expression),
             ),
             // Field access: expr.field
-            (char('.').trim() & ref0(name)).map(
+            (char('.').trim() & ref0(name).trim()).map(
               (value) =>
                   (Expression base) => FieldAccess(base, value[1] as String),
             ),
@@ -411,7 +433,13 @@ class LuaGrammarDefinition extends GrammarDefinition {
 
   Parser<Statement> callStatement() {
     return ref0(postfixExpression)
-        .where((expr) => expr is Call || expr is CallFieldAccess)
+        .where(
+          (expr) =>
+              expr is Call ||
+              expr is CallFieldAccess ||
+              expr is MethodCall ||
+              expr is CallExpression,
+        )
         .cast<Statement>();
   }
 
@@ -769,6 +797,31 @@ class LuaGrammarDefinition extends GrammarDefinition {
               hasVariadicArgs: paramList.hasVariadicArgs,
             );
           });
+
+  Parser<TableFunctionDef> tableFunctionDef() =>
+      (token('function'.toParser()) &
+              ref0(name).plusSeparated(char('.').trim()) &
+              (char(':').trim() & ref0(name)).optional() &
+              char('(').trim() &
+              ref0(paramList) &
+              char(')') &
+              ref0(block) &
+              token('end'.toParser()))
+          .map((value) {
+            final names = (value[1] as SeparatedList).elements.cast<String>();
+            final method = value[2] as List?;
+            final paramList = value[4] as ParameterList;
+            return TableFunctionDef(
+              method == null ? names.sublist(0, names.length - 1) : names,
+              method == null ? names.last : method[1] as String,
+              paramList.parameters,
+              value[6] as Block,
+              isMethod: method != null,
+              hasVariadicArgs: paramList.hasVariadicArgs,
+            );
+          })
+          // A single name is a plain functionDef.
+          .where((def) => def.path.isNotEmpty);
 
   Parser<InlineFunction> inlineFunction() =>
       (token('function'.toParser()) &

@@ -50,6 +50,7 @@ abstract class Visitor<T> {
   T visitParen(Paren value) => visitExpression(value);
   T visitCall(Call value) => visitStatement(value);
   T visitCallFieldAccess(CallFieldAccess value) => visitStatement(value);
+  T visitMethodCall(MethodCall value) => visitStatement(value);
   T visitCallExpression(CallExpression value) => visitStatement(value);
   T visitDo(Do value) => visitStatement(value);
   T visitWhile(While value) => visitStatement(value);
@@ -58,6 +59,7 @@ abstract class Visitor<T> {
   T visitFor(For value) => visitStatement(value);
   T visitForEach(ForEach value) => visitStatement(value);
   T visitFunctionDef(FunctionDef value) => visitStatement(value);
+  T visitTableFunctionDef(TableFunctionDef value) => visitStatement(value);
   T visitInlineFunction(InlineFunction value) => visitExpression(value);
   T visitSingleLineComment(SingleLineComment value) => visitStatement(value);
   T visitMultiLineComment(MultiLineComment value) => visitStatement(value);
@@ -254,6 +256,7 @@ class TargetAssign extends Statement {
 bool isMultiValued(Expression e) =>
     e is Call ||
     e is CallFieldAccess ||
+    e is MethodCall ||
     e is CallExpression ||
     e is VariadicArgs;
 
@@ -308,6 +311,30 @@ class CallFieldAccess extends Statement implements Expression {
   bool operator ==(Object other) {
     return other is CallFieldAccess &&
         fieldAccess == other.fieldAccess &&
+        args.length == other.args.length &&
+        args.whereIndexed((i, e) => e == other.args[i]).length == args.length;
+  }
+}
+
+/// `object:method(args)`, which calls `object.method` with [object] as its
+/// first argument.
+class MethodCall extends Statement implements Expression {
+  final Expression object;
+  final String method;
+  final List<Expression> args;
+  MethodCall(this.object, this.method, this.args, {super.comment});
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitMethodCall(this);
+
+  @override
+  int get hashCode => Object.hashAll([object, method, ...args]);
+
+  @override
+  bool operator ==(Object other) {
+    return other is MethodCall &&
+        object == other.object &&
+        method == other.method &&
         args.length == other.args.length &&
         args.whereIndexed((i, e) => e == other.args[i]).length == args.length;
   }
@@ -493,6 +520,48 @@ class FunctionDef extends Statement {
         args.whereIndexed((i, e) => e == other.args[i]).length == args.length &&
         body == other.body &&
         isLocal == other.isLocal &&
+        hasVariadicArgs == other.hasVariadicArgs;
+  }
+}
+
+/// `function a.b.c(args)`, with [path] `[a, b]` and [name] `c`; or
+/// `function a.b:c(args)` when [isMethod], which adds a first parameter
+/// `self`.
+class TableFunctionDef extends Statement {
+  final List<String> path;
+  final String name;
+  final bool isMethod;
+  final List<String> args;
+  final Block body;
+  final bool hasVariadicArgs;
+
+  TableFunctionDef(
+    this.path,
+    this.name,
+    this.args,
+    this.body, {
+    this.isMethod = false,
+    this.hasVariadicArgs = false,
+    super.comment,
+  });
+
+  @override
+  T visit<T>(Visitor<T> visitor) => visitor.visitTableFunctionDef(this);
+
+  @override
+  int get hashCode =>
+      Object.hashAll([...path, name, isMethod, ...args, body, hasVariadicArgs]);
+
+  @override
+  bool operator ==(Object other) {
+    return other is TableFunctionDef &&
+        path.length == other.path.length &&
+        path.whereIndexed((i, e) => e == other.path[i]).length == path.length &&
+        name == other.name &&
+        isMethod == other.isMethod &&
+        args.length == other.args.length &&
+        args.whereIndexed((i, e) => e == other.args[i]).length == args.length &&
+        body == other.body &&
         hasVariadicArgs == other.hasVariadicArgs;
   }
 }

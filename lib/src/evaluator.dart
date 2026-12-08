@@ -113,6 +113,10 @@ class LuaEnv {
   int _steps = 0;
   int _depth = 0;
 
+  /// The metatable every string shares, whose `__index` is the string library,
+  /// so that `s:upper()` is `string.upper(s)` as in Lua.
+  TableInstance? _stringMetatable;
+
   LuaEnv({
     this.variables,
     this.builtins,
@@ -143,7 +147,9 @@ class LuaEnv {
       maxStringLength: maxStringLength,
       maxCallDepth: maxCallDepth,
     );
-    stdlibVars['string'] = _createStringLibrary(env);
+    final string = _createStringLibrary(env);
+    stdlibVars['string'] = string;
+    env._stringMetatable = TableInstance()..fields['__index'] = string;
     stdlibVars['table'] = _createTableLibrary(env);
     env.builtins!.addAll(_createErrorFunctions(env));
     return env;
@@ -351,30 +357,46 @@ class _Context extends Visitor<Object?> {
   @override
   Object? visitIndex(Index value) {
     final table = value.table.visit(this);
-    if (table is TableInstance) {
-      final key = value.key.visit(this);
-      return table.fields[key];
-    } else if (table is LuaExternalObject) {
-      final key = value.key.visit(this);
-      if (key is String) {
-        return table.getProperty(key);
-      }
-      throw EvaluationException(
-        'External object index must be a string, got: $key',
-      );
-    }
-    throw EvaluationException('Cannot index non-table value: $table');
+    return _index(table, value.key.visit(this));
   }
 
   @override
-  Object? visitFieldAccess(FieldAccess value) {
-    final table = value.table.visit(this);
-    if (table is TableInstance) {
-      return table.fields[value.field];
-    } else if (table is LuaExternalObject) {
-      return table.getProperty(value.field);
+  Object? visitFieldAccess(FieldAccess value) =>
+      _index(value.table.visit(this), value.field);
+
+  /// `table[key]` as Lua reads it: a table's own entry, else what its
+  /// metatable's `__index` gives, a table to look in or a function to call.
+  Object? _index(Object? table, Object? key) {
+    // Lua's MAXTAGLOOP: a longer chain of `__index` tables is taken as a loop.
+    for (var i = 0; i < 2000; i++) {
+      final Object? handler;
+      if (table is TableInstance) {
+        final value = table.fields[key];
+        if (value != null) return value;
+        handler = table.metatable?.fields['__index'];
+        if (handler == null) return null;
+      } else if (table is LuaExternalObject) {
+        if (key is String) return table.getProperty(key);
+        throw EvaluationException(
+          'External object index must be a string, got: $key',
+        );
+      } else {
+        handler = table is String
+            ? env._stringMetatable?.fields['__index']
+            : null;
+        if (handler == null) {
+          throw EvaluationException(
+            'attempt to index a ${_luaType(table)} value',
+          );
+        }
+      }
+      if (_isCallable(handler)) {
+        final result = env._invokeCounted(handler, [table, key]);
+        return result is List ? result.firstOrNull : result;
+      }
+      table = handler;
     }
-    throw EvaluationException('Cannot access field on non-table value: $table');
+    throw EvaluationException("'__index' chain too long; possibly a loop");
   }
 
   @override
@@ -632,7 +654,7 @@ class _Context extends Visitor<Object?> {
     final function = lookup(value.name);
     return _call(
       function,
-      value.args,
+      _values(value.args),
       () =>
           'attempt to call a ${_luaType(function)} value '
           "(global '${value.name}')",
@@ -644,8 +666,21 @@ class _Context extends Visitor<Object?> {
     final function = value.fieldAccess.visit(this);
     return _call(
       function,
-      value.args,
+      _values(value.args),
       () => 'Cannot call field access result: $function',
+    );
+  }
+
+  @override
+  Object? visitMethodCall(MethodCall value) {
+    final object = value.object.visit(this);
+    final function = _index(object, value.method);
+    return _call(
+      function,
+      [object, ..._values(value.args)],
+      () =>
+          'attempt to call a ${_luaType(function)} value '
+          "(method '${value.method}')",
     );
   }
 
@@ -654,17 +689,13 @@ class _Context extends Visitor<Object?> {
     final function = value.function.visit(this);
     return _call(
       function,
-      value.args,
+      _values(value.args),
       () => 'Cannot call expression result: $function',
     );
   }
 
-  Object? _call(
-    Object? function,
-    List<Expression> argExprs,
-    String Function() error,
-  ) {
-    final result = env._invokeCounted(function, _values(argExprs), error);
+  Object? _call(Object? function, List<Object?> args, String Function() error) {
+    final result = env._invokeCounted(function, args, error);
     // One value in a list is that value.
     if (result is List && result.length == 1) return result.first;
     return result;
@@ -852,6 +883,22 @@ class _Context extends Visitor<Object?> {
       }
       c!.vars[value.name] = function;
     }
+    return function;
+  }
+
+  @override
+  Object? visitTableFunctionDef(TableFunctionDef value) {
+    final function = _LuaFunction(
+      [if (value.isMethod) 'self', ...value.args],
+      value.body,
+      this,
+      hasVariadicArgs: value.hasVariadicArgs,
+    );
+    var table = lookup(value.path.first);
+    for (final name in value.path.skip(1)) {
+      table = _index(table, name);
+    }
+    _storeTo(table, value.name)(function);
     return function;
   }
 

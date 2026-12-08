@@ -158,6 +158,17 @@ class _LuaFormatter extends Visitor<_Code> {
   }
 
   @override
+  _Code visitMethodCall(MethodCall value) {
+    final code = value.object
+        .visit(this)
+        .joinInline(_Code.line(':${value.method}'))
+        .joinInline(
+          _Code.compose('(', value.args.map((e) => e.visit(this)), ', ', ')'),
+        );
+    return _addComment(code, value.comment);
+  }
+
+  @override
   _Code visitDo(Do value) =>
       _Code.withLines(['do', ...value.block.visit(this).indent().lines, 'end']);
 
@@ -238,6 +249,15 @@ class _LuaFormatter extends Visitor<_Code> {
       v = v.prefixFirst('local ');
     }
     return v
+        .joinDistinct(value.body.visit(this).indent())
+        .joinDistinct(_Code.line('end'));
+  }
+
+  @override
+  _Code visitTableFunctionDef(TableFunctionDef value) {
+    final names =
+        '${value.path.join('.')}${value.isMethod ? ':' : '.'}${value.name}';
+    return _Code.line('function $names(${value.args.join(', ')})')
         .joinDistinct(value.body.visit(this).indent())
         .joinDistinct(_Code.line('end'));
   }
