@@ -533,11 +533,10 @@ class LuaGrammarDefinition extends GrammarDefinition {
   Parser<VariadicArgs> variadicArgs() =>
       '...'.toParser().trim().map((value) => const VariadicArgs());
 
-  Parser<String> name() => allowedChars().plusString().where(
-    (name) => !_reservedWords.contains(name),
-  );
-  Parser<String> allowedChars() =>
-      anyCharExcept('[](){}:;<!=>".\'+-*/%&|~^# \t\n,');
+  /// A Lua name: a letter or `_`, then letters, digits and `_`.
+  Parser<String> name() => (pattern('a-zA-Z_') & pattern('a-zA-Z0-9_').star())
+      .flatten()
+      .where((name) => !_reservedWords.contains(name));
 
   Parser<Table> table() =>
       (char('{').trim() &
@@ -891,32 +890,4 @@ class LuaGrammarDefinition extends GrammarDefinition {
                   .trim())
           .map((value) => (value[1] as String).trim())
           .optional();
-}
-
-Parser<String> anyCharExcept(
-  String except, [
-  String message = 'letter or digit expected',
-]) {
-  return SingleCharacterParser(
-    AnyCharExceptPredicate(except.codeUnits),
-    message,
-  ).plus().flatten();
-}
-
-class AnyCharExceptPredicate implements CharacterPredicate {
-  final List<int> exceptCodeUnits;
-  AnyCharExceptPredicate(this.exceptCodeUnits);
-  // TODO: re-apply WhitespaceCharPredicate which seems to be absent in puppeteer ^7.0.0
-  // static final _ws = WhitespaceCharPredicate();
-  static final _ws = ' \t\n\r'.codeUnits;
-
-  @override
-  // bool test(int value) => !_ws.test(value) && !exceptCodeUnits.contains(value);
-  bool test(int value) =>
-      !_ws.contains(value) && !exceptCodeUnits.contains(value);
-
-  @override
-  bool isEqualTo(CharacterPredicate other) {
-    return (other is AnyCharExceptPredicate) && identical(this, other);
-  }
 }
