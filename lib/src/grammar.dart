@@ -86,7 +86,10 @@ class LuaGrammarDefinition extends GrammarDefinition {
   Parser token(Parser parser) => parser.flatten().trim();
 
   /// [name] as a whole word, not the start of a name such as `done`.
-  Parser keyword(String name) => token(name.toParser() & word().not());
+  Parser keyword(String name) {
+    assert(_reservedWords.contains(name), '$name is not a reserved word');
+    return token(name.toParser() & word().not());
+  }
 
   Parser<Block> block() {
     // Context-aware block parser that stops at terminating keywords

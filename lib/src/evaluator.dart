@@ -403,21 +403,24 @@ class _Context extends Visitor<Object?> {
   Object? _index(Object? table, Object? key) {
     // Lua's MAXTAGLOOP: a longer chain of `__index` tables is taken as a loop.
     for (var i = 0; i < 2000; i++) {
+      final Object? handler;
       if (table is TableInstance) {
         final value = table.fields[key];
         if (value != null) return value;
+        handler = table.metatable?.fields['__index'];
+        if (handler == null) return null;
       } else if (table is LuaExternalObject) {
         if (key is String) return table.getProperty(key);
         throw EvaluationException(
           'External object index must be a string, got: $key',
         );
-      }
-      final handler = env._metamethod(table, '__index');
-      if (handler == null) {
-        if (table is TableInstance) return null;
-        throw EvaluationException(
-          'attempt to index a ${_luaType(table)} value',
-        );
+      } else {
+        handler = env._metamethod(table, '__index');
+        if (handler == null) {
+          throw EvaluationException(
+            'attempt to index a ${_luaType(table)} value',
+          );
+        }
       }
       if (_isCallable(handler)) {
         return _first(env._invokeCounted(handler, [table, key]));
@@ -634,22 +637,24 @@ class _Context extends Visitor<Object?> {
   /// to or a function to call.
   void _store(Object? table, Object? key, Object? value) {
     for (var i = 0; i < 2000; i++) {
-      if (table is LuaExternalObject) {
+      final Object? handler;
+      if (table is TableInstance) {
+        handler = table.metatable?.fields['__newindex'];
+        if (handler == null || table.fields[key] != null) {
+          return table.set(key, value);
+        }
+      } else if (table is LuaExternalObject) {
         if (key is String) return table.setProperty(key, value);
         throw EvaluationException(
           'External object index must be a string, got: $key',
         );
-      }
-      final handler =
-          table is TableInstance &&
-              table.fields[TableInstance._key(key)] != null
-          ? null
-          : env._metamethod(table, '__newindex');
-      if (handler == null) {
-        if (table is TableInstance) return table.set(key, value);
-        throw EvaluationException(
-          'attempt to index a ${_luaType(table)} value',
-        );
+      } else {
+        handler = env._metamethod(table, '__newindex');
+        if (handler == null) {
+          throw EvaluationException(
+            'attempt to index a ${_luaType(table)} value',
+          );
+        }
       }
       if (_isCallable(handler)) {
         env._invokeCounted(handler, [table, key, value]);
