@@ -338,8 +338,7 @@ String _strArg(List<Object?> args, int n, String function) {
   final v = args.elementAtOrNull(n - 1);
   if (v is String) return v;
   if (v is num) return _luaToString(v);
-  final got = n > args.length ? 'no value' : _luaType(v);
-  _badArgument(n, function, 'string expected, got $got');
+  _typeError(args, n, function, 'string');
 }
 
 /// A 1-based start position [pos] made relative to a string of [length], as

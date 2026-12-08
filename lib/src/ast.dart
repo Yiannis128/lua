@@ -253,12 +253,12 @@ class TargetAssign extends Statement {
 }
 
 /// Whether [e] can give several values: a call or `...`.
-bool isMultiValued(Expression e) =>
-    e is Call ||
-    e is CallFieldAccess ||
-    e is MethodCall ||
-    e is CallExpression ||
-    e is VariadicArgs;
+bool isMultiValued(Expression e) => isCall(e) || e is VariadicArgs;
+
+/// Whether [e] is a function or method call, the expressions that may also
+/// stand as statements.
+bool isCall(Expression e) =>
+    e is Call || e is CallFieldAccess || e is MethodCall || e is CallExpression;
 
 /// A call or `...` in parentheses, which gives only its first value.
 class Paren extends Expression {

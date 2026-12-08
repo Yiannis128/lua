@@ -135,12 +135,8 @@ class LuaEnv {
     int maxCallDepth = defaultMaxCallDepth,
   }) {
     final envOutput = output ?? LuaOutputBuffer();
-    final stdlibVars = <String, Object?>{};
-    stdlibVars.addAll(variables ?? {});
-    stdlibVars['math'] = _createMathLibrary();
-
     final env = LuaEnv(
-      variables: stdlibVars,
+      variables: variables,
       builtins: _getStandardLibrary(envOutput),
       output: envOutput,
       maxSteps: maxSteps,
@@ -148,9 +144,11 @@ class LuaEnv {
       maxCallDepth: maxCallDepth,
     );
     final string = _createStringLibrary(env);
-    stdlibVars['string'] = string;
     env._stringMetatable = TableInstance()..fields['__index'] = string;
-    stdlibVars['table'] = _createTableLibrary(env);
+    env
+      ..setGlobal('math', _createMathLibrary())
+      ..setGlobal('string', string)
+      ..setGlobal('table', _createTableLibrary(env));
     env.builtins!.addAll(_createErrorFunctions(env));
     return env;
   }
@@ -161,8 +159,7 @@ class LuaEnv {
   /// The global [name] as scripts evaluated in this env left it, or a builtin
   /// of that name, or null.
   Object? global(String name) {
-    final vars = _globals.vars;
-    return vars.containsKey(name) ? vars[name] : builtins?[name];
+    return _globals.lookup(name);
   }
 
   /// Sets the global [name] for scripts evaluated in this env from now on.
@@ -176,8 +173,7 @@ class LuaEnv {
     if (_depth == 0) _steps = 0;
     _enterCall();
     try {
-      final result = _runOutermost(() => _invoke(function, args));
-      return result is List ? List.of(result) : [result];
+      return List.of(_asList(_runOutermost(() => _invoke(function, args))));
     } finally {
       _depth--;
     }
@@ -256,21 +252,13 @@ class LuaEnv {
 class _Context extends Visitor<Object?> {
   final _Context? parent;
   final vars = <String, Object?>{};
-  final Map<String, LuaFunction> builtins;
-  final LuaOutputWriter output;
   final LuaEnv env;
 
-  _Context.fromEnv(this.env)
-    : parent = null,
-      builtins = env.builtins ?? {},
-      output = env.output {
+  _Context.fromEnv(this.env) : parent = null {
     vars.addAll(env.variables ?? const {});
   }
 
-  _Context({required _Context this.parent})
-    : builtins = parent.builtins,
-      output = parent.output,
-      env = parent.env;
+  _Context({required _Context this.parent}) : env = parent.env;
 
   _Context _fork() {
     return _Context(parent: this);
@@ -282,7 +270,7 @@ class _Context extends Visitor<Object?> {
     } else if (parent != null) {
       return parent!.lookup(name);
     } else {
-      return builtins[name]; // an unknown global is nil
+      return env.builtins?[name]; // an unknown global is nil
     }
   }
 
@@ -298,13 +286,19 @@ class _Context extends Visitor<Object?> {
     for (final s in value.statements) {
       // A local declared again is a new variable from here on; closures over
       // the old one keep it.
-      if (s is Assign && s.isLocal && s.names.any(scope.vars.containsKey) ||
-          s is FunctionDef && s.isLocal && scope.vars.containsKey(s.name)) {
-        scope = scope._fork();
-      }
+      if (scope._redeclares(s)) scope = scope._fork();
       lastValue = s.visit(scope);
     }
     return (lastValue, scope);
+  }
+
+  bool _redeclares(Statement s) {
+    if (s is FunctionDef) return s.isLocal && vars.containsKey(s.name);
+    if (s is! Assign || !s.isLocal) return false;
+    for (final name in s.names) {
+      if (vars.containsKey(name)) return true;
+    }
+    return false;
   }
 
   @override
@@ -398,8 +392,7 @@ class _Context extends Visitor<Object?> {
         }
       }
       if (_isCallable(handler)) {
-        final result = env._invokeCounted(handler, [table, key]);
-        return result is List ? result.firstOrNull : result;
+        return _first(env._invokeCounted(handler, [table, key]));
       }
       table = handler;
     }
@@ -584,33 +577,37 @@ class _Context extends Visitor<Object?> {
   Object? visitTargetAssign(TargetAssign value) {
     // Lua 5.4's order: each target's table and key left to right, then the
     // values, then the stores from right to left.
-    final stores = [
+    final places = [
       for (final target in value.targets)
         switch (target) {
-          VarRef(:final name) => (Object? v) => _set(false, name, v),
-          FieldAccess() => _storeTo(target.table.visit(this), target.field),
-          Index() => _storeTo(target.table.visit(this), target.key.visit(this)),
+          VarRef() => (null, target.name),
+          FieldAccess() => (target.table.visit(this), target.field),
+          Index() => (target.table.visit(this), target.key.visit(this)),
           _ => throw EvaluationException('cannot assign to $target'),
         },
     ];
-    final values = _adjust(value.values, stores.length);
-    for (var i = stores.length - 1; i >= 0; i--) {
-      stores[i](values[i]);
+    final values = _adjust(value.values, places.length);
+    for (var i = places.length - 1; i >= 0; i--) {
+      final (table, key) = places[i];
+      if (value.targets[i] is VarRef) {
+        _set(false, key as String, values[i]);
+      } else {
+        _store(table, key, values[i]);
+      }
     }
     return values.length == 1 ? values.single : values;
   }
 
-  void Function(Object?) _storeTo(Object? table, Object? key) =>
-      (value) => switch (table) {
-        TableInstance() => table.set(key, value),
-        LuaExternalObject() when key is String => table.setProperty(key, value),
-        LuaExternalObject() => throw EvaluationException(
-          'External object index must be a string, got: $key',
-        ),
-        _ => throw EvaluationException(
-          'attempt to index a ${_luaType(table)} value',
-        ),
-      };
+  void _store(Object? table, Object? key, Object? value) => switch (table) {
+    TableInstance() => table.set(key, value),
+    LuaExternalObject() when key is String => table.setProperty(key, value),
+    LuaExternalObject() => throw EvaluationException(
+      'External object index must be a string, got: $key',
+    ),
+    _ => throw EvaluationException(
+      'attempt to index a ${_luaType(table)} value',
+    ),
+  };
 
   /// Evaluates [expressions] left to right: a call or `...` in last place
   /// gives all its values, elsewhere only its first.
@@ -659,10 +656,7 @@ class _Context extends Visitor<Object?> {
   /// Every value the multi-valued [e] gives: a call's results or `...`.
   List<Object?> _allValues(Expression e) => switch (e) {
     VariadicArgs() => _varargs(),
-    _ => switch (_results(e)) {
-      final List<Object?> values => values,
-      final single => [single],
-    },
+    _ => _asList(_results(e)),
   };
 
   /// What the call [e] returned, a List for several values.
@@ -679,11 +673,7 @@ class _Context extends Visitor<Object?> {
         );
       case CallFieldAccess():
         final function = e.fieldAccess.visit(this);
-        return env._invokeCounted(
-          function,
-          _values(e.args),
-          () => 'Cannot call field access result: $function',
-        );
+        return env._invokeCounted(function, _values(e.args));
       case MethodCall():
         final object = e.object.visit(this);
         final function = _index(object, e.method);
@@ -696,18 +686,11 @@ class _Context extends Visitor<Object?> {
         );
       case CallExpression():
         final function = e.function.visit(this);
-        return env._invokeCounted(
-          function,
-          _values(e.args),
-          () => 'Cannot call expression result: $function',
-        );
+        return env._invokeCounted(function, _values(e.args));
       default:
         throw StateError('not a call: $e');
     }
   }
-
-  static Object? _first(Object? results) =>
-      results is List ? results.firstOrNull : results;
 
   @override
   Object? visitWhile(While value) {
@@ -758,37 +741,15 @@ class _Context extends Visitor<Object?> {
 
   @override
   Object? visitIf(If value) {
-    final condition = value.condition.visit(this);
-    if (!_isFalse(condition)) {
-      final result = value.block.visit(_fork());
-      if (result is List && result.length == 1) {
-        return result.first;
-      }
-      return result;
+    if (!_isFalse(value.condition.visit(this))) {
+      return value.block.visit(_fork());
     }
-
-    if (value.elseIfs != null) {
-      for (final elseIf in value.elseIfs!) {
-        final elseIfCondition = elseIf.condition.visit(this);
-        if (!_isFalse(elseIfCondition)) {
-          final result = elseIf.block.visit(_fork());
-          if (result is List && result.length == 1) {
-            return result.first;
-          }
-          return result;
-        }
+    for (final elseIf in value.elseIfs ?? const <ElseIf>[]) {
+      if (!_isFalse(elseIf.condition.visit(this))) {
+        return elseIf.block.visit(_fork());
       }
     }
-
-    if (value.elseBlock != null) {
-      final result = value.elseBlock!.visit(_fork());
-      if (result is List && result.length == 1) {
-        return result.first;
-      }
-      return result;
-    }
-
-    return null;
+    return value.elseBlock?.visit(_fork());
   }
 
   @override
@@ -852,8 +813,7 @@ class _Context extends Visitor<Object?> {
     final [f, state, control] = _adjust(value.values, 3);
     var ctl = control;
     while (true) {
-      final result = env._invokeCounted(f, [state, ctl]);
-      final values = result is List ? result : [result];
+      final values = _asList(env._invokeCounted(f, [state, ctl]));
       ctl = values.firstOrNull;
       if (ctl == null) break;
       final context = _fork();
@@ -880,11 +840,7 @@ class _Context extends Visitor<Object?> {
     if (value.isLocal) {
       vars[value.name] = function;
     } else {
-      _Context? c = this;
-      while (c?.parent != null) {
-        c = c!.parent;
-      }
-      c!.vars[value.name] = function;
+      env._globals.vars[value.name] = function;
     }
     return function;
   }
@@ -901,7 +857,7 @@ class _Context extends Visitor<Object?> {
     for (final name in value.path.skip(1)) {
       table = _index(table, name);
     }
-    _storeTo(table, value.name)(function);
+    _store(table, value.name, function);
     return function;
   }
 
@@ -933,17 +889,21 @@ class _Context extends Visitor<Object?> {
         }
         c = c.parent;
       }
-      // If variable doesn't exist anywhere, create it as global (in root scope)
-      _Context root = this;
-      while (root.parent != null) {
-        root = root.parent!;
-      }
-      root.vars[name] = value;
+      // If variable doesn't exist anywhere, create it as global
+      env._globals.vars[name] = value;
     }
   }
 }
 
 bool _isFalse(Object? v) => v == null || v == false;
+
+/// A call's results, a List when there are several, as their first value.
+Object? _first(Object? results) =>
+    results is List ? results.firstOrNull : results;
+
+/// A call's results, a List when there are several, as a list of values.
+List<Object?> _asList(Object? results) =>
+    results is List<Object?> ? results : [results];
 
 /// Runs a chunk or a function called from Dart, turning control flow that
 /// escaped it into its result or an error.
@@ -985,10 +945,14 @@ class TableInstance {
 
   TableInstance();
 
+  /// A float key with an integral value is that integer, as in Lua.
+  static Object? _key(Object? key) =>
+      key is double ? _exactInt(key) ?? key : key;
+
   /// The entry after [key] as Lua's `next` gives it, the first for nil, and
   /// null after the last.
   (Object, Object)? next(Object? key) {
-    final k = key is double ? _exactInt(key) ?? key : key;
+    final k = _key(key);
     if (k == null && !fields.keys.every(_places.containsKey) ||
         k != null && !_places.containsKey(k)) {
       _order = fields.keys.toList();
@@ -1014,8 +978,7 @@ class TableInstance {
     if (key is double && key.isNaN) {
       throw EvaluationException('table index is NaN');
     }
-    // A float key with an integral value is that integer, as in Lua.
-    final k = key is double ? _exactInt(key) ?? key : key;
+    final k = _key(key)!;
     if (value == null) {
       fields.remove(k);
     } else {
@@ -1233,11 +1196,16 @@ const _maxUnpack = 1000000;
 Never _badArgument(int n, String function, String message) =>
     throw EvaluationException("bad argument #$n to '$function' ($message)");
 
+/// Argument [n] was not of the [expected] type.
+Never _typeError(List<Object?> args, int n, String function, String expected) {
+  final got = n > args.length ? 'no value' : _luaType(args[n - 1]);
+  _badArgument(n, function, '$expected expected, got $got');
+}
+
 TableInstance _tableArg(List<Object?> args, int n, String function) {
   final t = args.elementAtOrNull(n - 1);
   if (t is TableInstance) return t;
-  final got = n > args.length ? 'no value' : _luaType(t);
-  _badArgument(n, function, 'table expected, got $got');
+  _typeError(args, n, function, 'table');
 }
 
 /// Argument [n] as an integer; nil gives [byDefault], or is refused when that
@@ -1269,7 +1237,7 @@ bool _lessThan(Object? a, Object? b, {bool orEqual = false}) {
 TableInstance _createTableLibrary(LuaEnv env) {
   bool lessThan(Object? a, Object? b, Object? comparator) {
     if (comparator != null) {
-      return !_isFalse(env.call(comparator, [a, b]).first);
+      return !_isFalse(_first(env._invokeCounted(comparator, [a, b])));
     }
     return _lessThan(a, b);
   }
@@ -1314,10 +1282,9 @@ TableInstance _createTableLibrary(LuaEnv env) {
       },
       'concat': (List<Object?> args) {
         final t = _tableArg(args, 1, 'concat');
-        final sep = args.elementAtOrNull(1) ?? '';
-        if (sep is! String && sep is! num) {
-          _badArgument(2, 'concat', 'string expected, got ${_luaType(sep)}');
-        }
+        final sep = args.elementAtOrNull(1) == null
+            ? ''
+            : _strArg(args, 2, 'concat');
         final first = _intArg(args, 3, 'concat', 1);
         final last = _intArg(args, 4, 'concat', t.length);
         if (last >= first) env._charge(last - first);
@@ -1353,12 +1320,8 @@ TableInstance _createTableLibrary(LuaEnv env) {
       'sort': (List<Object?> args) {
         final t = _tableArg(args, 1, 'sort');
         final comparator = args.elementAtOrNull(1);
-        if (comparator != null && _luaType(comparator) != 'function') {
-          _badArgument(
-            2,
-            'sort',
-            'function expected, got ${_luaType(comparator)}',
-          );
+        if (comparator != null && !_isCallable(comparator)) {
+          _typeError(args, 2, 'sort', 'function');
         }
         final n = t.length;
         env._charge(n);
@@ -1528,29 +1491,15 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
       final b = _intArg(args, 2, 'tonumber');
       final s = args.first;
       if (s is! String) {
-        _badArgument(1, 'tonumber', 'string expected, got ${_luaType(s)}');
+        _typeError(args, 1, 'tonumber', 'string');
       }
       if (b < 2 || b > 36) _badArgument(2, 'tonumber', 'base out of range');
       return luaParseInteger(s, b);
     },
 
     // Table iteration functions
-    'pairs': (args) {
-      if (args.isEmpty) return null;
-      final value = args.first;
-      if (value is! TableInstance) {
-        throw EvaluationException('pairs() requires a table');
-      }
-      return [_next, value, null];
-    },
-    'ipairs': (args) {
-      if (args.isEmpty) return null;
-      final value = args.first;
-      if (value is! TableInstance) {
-        throw EvaluationException('ipairs() requires a table');
-      }
-      return [_ipairsStep, value, 0];
-    },
+    'pairs': (args) => [_next, _tableArg(args, 1, 'pairs'), null],
+    'ipairs': (args) => [_ipairsStep, _tableArg(args, 1, 'ipairs'), 0],
     'next': _next,
 
     // Raw table access functions
@@ -1563,17 +1512,9 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
       }
       return table.fields[key];
     },
-    'rawset': (args) {
-      if (args.length < 3) return args.isNotEmpty ? args[0] : null;
-      final table = args[0];
-      final key = args[1];
-      final value = args[2];
-      if (table is! TableInstance) {
-        throw EvaluationException('rawset() requires a table');
-      }
-      table.set(key, value);
-      return table;
-    },
+    'rawset': (args) =>
+        _tableArg(args, 1, 'rawset')
+          ..set(args.elementAtOrNull(1), args.elementAtOrNull(2)),
 
     // Metatable functions
     'getmetatable': (args) {

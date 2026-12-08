@@ -13,14 +13,13 @@ Object? luaFromJson(Object? json) {
     case Map():
       final t = TableInstance();
       json.forEach((key, value) {
-        if (key != null && value != null) t.fields[key] = luaFromJson(value);
+        if (key != null) t.set(key, luaFromJson(value));
       });
       return t;
     case List():
       final t = TableInstance();
       for (var i = 0; i < json.length; i++) {
-        final value = json[i];
-        if (value != null) t.fields[i + 1] = luaFromJson(value);
+        t.set(i + 1, luaFromJson(json[i]));
       }
       return t;
     default:

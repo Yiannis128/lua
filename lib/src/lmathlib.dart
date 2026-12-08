@@ -149,8 +149,7 @@ num _numArg(List<Object?> args, int n, String function) {
   final v = args.elementAtOrNull(n - 1);
   final x = _toNumber(v);
   if (x != null) return x;
-  final got = n > args.length ? 'no value' : _luaType(v);
-  _badArgument(n, function, 'number expected, got $got');
+  _typeError(args, n, function, 'number');
 }
 
 double _floatArg(List<Object?> args, int n, String function) =>
