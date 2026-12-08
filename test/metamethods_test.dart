@@ -268,4 +268,132 @@ setmetatable(t, {})
       );
     });
   });
+
+  group('arithmetic metamethods', () {
+    const vector = '''
+local V = {}
+local function v(x) return setmetatable({x = x}, V) end
+local function x(a) return type(a) == "table" and a.x or a end
+V.__add = function(a, b) return v(x(a) + x(b)) end
+V.__sub = function(a, b) return v(x(a) - x(b)) end
+V.__mul = function(a, b) return v(x(a) * x(b)) end
+V.__div = function(a, b) return v(x(a) / x(b)) end
+V.__mod = function(a, b) return v(x(a) % x(b)) end
+V.__pow = function(a, b) return v(x(a) ^ x(b)) end
+V.__idiv = function(a, b) return v(x(a) // x(b)) end
+V.__unm = function(a) return v(-a.x) end
+''';
+
+    test('each operator uses its metamethod', () {
+      final result = run('''
+$vector
+return (v(7) + v(2)).x, (v(7) - v(2)).x, (v(7) * v(2)).x, (v(7) / v(2)).x,
+  (v(7) % v(2)).x, (v(7) ^ v(2)).x, (v(7) // v(2)).x, (-v(7)).x
+''');
+
+      expect(result, [9, 5, 14, 3.5, 1, 49.0, 3, -7]);
+    });
+
+    test('either operand may carry it', () {
+      final result = run(
+        '$vector return (1 + v(2)).x, (v(2) + 1).x, (2 * v(3) * 4).x',
+      );
+
+      expect(result, [3, 3, 24]);
+    });
+
+    test('numbers and numeric strings do not consult it', () {
+      final result = run('return 1 + 2, "10" + 1');
+
+      expect(result, [3, 11]);
+    });
+
+    test('without one is an error', () {
+      expect(
+        () => run('return {} + 1'),
+        throwsA(
+          isA<EvaluationException>().having(
+            (e) => e.message,
+            'message',
+            'attempt to perform arithmetic on a table value',
+          ),
+        ),
+      );
+    });
+  });
+
+  group('bitwise metamethods', () {
+    test('each operator uses its metamethod', () {
+      final result = run('''
+local mt = {}
+for _, event in ipairs({"__band", "__bor", "__bxor", "__shl", "__shr", "__bnot"}) do
+  mt[event] = function() return event end
+end
+local t = setmetatable({}, mt)
+return t & 1, 1 | t, t ~ 1, t << 1, t >> 1, ~t
+''');
+
+      expect(result, ['__band', '__bor', '__bxor', '__shl', '__shr', '__bnot']);
+    });
+
+    test('a float without an integer value is still an error', () {
+      expect(() => run('return 1.5 & 1'), throwsA(isA<EvaluationException>()));
+    });
+  });
+
+  group('__tostring', () {
+    const named = '''
+local t = setmetatable({}, {__tostring = function(self) return "<named>" end})
+''';
+
+    test('tostring and string.format use it', () {
+      final result = run('$named return tostring(t), string.format("%s!", t)');
+
+      expect(result, ['<named>', '<named>!']);
+    });
+
+    test('print uses it', () {
+      final env = LuaEnv.withStdlib();
+      parse('$named print(t, 1)').evaluate(env: env);
+
+      expect(env.getOutput(), '<named>\t1\n');
+    });
+
+    test('must return a string', () {
+      expect(
+        () => run(
+          'return tostring(setmetatable({}, {__tostring = function() return 1 end}))',
+        ),
+        throwsA(isA<EvaluationException>()),
+      );
+    });
+  });
+
+  group('__pairs', () {
+    test('pairs returns what it gives', () {
+      final result = run('''
+local proxy = setmetatable({}, {__pairs = function(t)
+  local function step(_, i)
+    if i < 3 then return i + 1, (i + 1) * 10 end
+  end
+  return step, t, 0
+end})
+local sum = 0
+for k, v in pairs(proxy) do sum = sum + k + v end
+return sum
+''');
+
+      expect(result, 66);
+    });
+
+    test('a table without one is walked as usual', () {
+      final result = run('''
+local n = 0
+for _ in pairs(setmetatable({1, 2}, {})) do n = n + 1 end
+return n
+''');
+
+      expect(result, 2);
+    });
+  });
 }

@@ -182,12 +182,59 @@ extension _Metamethods on LuaEnv {
       'attempt to get length of a ${_luaType(value)} value',
     );
   }
+
+  /// The arithmetic or bitwise [raw] operation on [a] and [b], or, where an
+  /// operand is neither a number nor a string, the [event] metamethod of
+  /// either. [raw] raises the error when there is none.
+  Object? _arith(
+    String event,
+    Object? a,
+    Object? b,
+    Object? Function(Object?, Object?) raw,
+  ) {
+    if ((a is num || a is String) && (b is num || b is String)) {
+      return raw(a, b);
+    }
+    final handler = _binaryMetamethod(a, b, event);
+    return handler == null ? raw(a, b) : _callFirst(handler, [a, b]);
+  }
+
+  /// `-a` or `~a` as [_arith] does them; the metamethod gets [a] twice, as
+  /// in Lua.
+  Object? _unaryArith(String event, Object? a, Object? Function(Object?) raw) =>
+      _arith(event, a, a, (a, _) => raw(a));
+
+  /// Lua's `tostring(value)`: what a `__tostring` returns, else the raw text.
+  String _toString(Object? value) {
+    final handler = _metamethod(value, '__tostring');
+    if (handler == null) return _luaToString(value);
+    final text = _callFirst(handler, [value]);
+    if (text is! String) {
+      throw EvaluationException("'__tostring' must return a string");
+    }
+    return text;
+  }
 }
 
-/// `getmetatable` and `setmetatable`, honouring a `__metatable` field, which
-/// `getmetatable` returns in place of the metatable and which forbids
-/// changing it.
+/// The basic functions a metatable changes: `print` and `tostring` honour
+/// `__tostring`, `pairs` honours `__pairs`, and `getmetatable` and
+/// `setmetatable` honour a `__metatable` field, which `getmetatable` returns
+/// in place of the metatable and which forbids changing it.
 Map<String, LuaFunction> _createMetatableFunctions(LuaEnv env) => {
+  'print': (args) {
+    env.output.writeLine(args.map(env._toString).join('\t'));
+    return null;
+  },
+  'tostring': (args) {
+    if (args.isEmpty) _badArgument(1, 'tostring', 'value expected');
+    return env._toString(args.first);
+  },
+  'pairs': (args) {
+    final handler = env._metamethod(args.firstOrNull, '__pairs');
+    if (handler == null) return [_next, _tableArg(args, 1, 'pairs'), null];
+    final results = _asList(env._invokeCounted(handler, [args.first]));
+    return [for (var i = 0; i < 3; i++) results.elementAtOrNull(i)];
+  },
   'getmetatable': (args) {
     final value = args.firstOrNull;
     return env._metamethod(value, '__metatable') ?? env._metatable(value);

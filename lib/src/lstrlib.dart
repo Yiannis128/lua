@@ -576,7 +576,7 @@ String _strFormat(LuaEnv env, List<Object?> args) {
         }
         out.write(_quoted(next(), arg));
       case 's':
-        var s = _luaToString(next());
+        var s = env._toString(next());
         if (precision != null && s.length > precision) {
           s = s.substring(0, precision);
         }

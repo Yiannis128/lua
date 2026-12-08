@@ -135,11 +135,10 @@ class LuaEnv {
     int maxStringLength = defaultMaxStringLength,
     int maxCallDepth = defaultMaxCallDepth,
   }) {
-    final envOutput = output ?? LuaOutputBuffer();
     final env = LuaEnv(
       variables: variables,
-      builtins: _getStandardLibrary(envOutput),
-      output: envOutput,
+      builtins: _getStandardLibrary(),
+      output: output,
       maxSteps: maxSteps,
       maxStringLength: maxStringLength,
       maxCallDepth: maxCallDepth,
@@ -414,9 +413,8 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  Object? visitNegative(Negative value) {
-    return _negate(value.value.visit(this));
-  }
+  Object? visitNegative(Negative value) =>
+      env._unaryArith('__unm', value.value.visit(this), _negate);
 
   @override
   Object? visitEquals(Equals value) =>
@@ -460,62 +458,68 @@ class _Context extends Visitor<Object?> {
     final values = value.values;
     var sum = values.first.visit(this);
     for (var i = 1; i < values.length; i++) {
-      sum = _add(sum, values[i].visit(this));
+      sum = env._arith('__add', sum, values[i].visit(this), _add);
     }
     return sum;
   }
 
   @override
-  Object? visitSubtract(Subtract value) =>
-      _subtract(value.left.visit(this), value.right.visit(this));
+  Object? visitSubtract(Subtract value) => _arith('__sub', value, _subtract);
 
   @override
   Object? visitMultiply(Multiply value) {
     final values = value.values;
     var product = values.first.visit(this);
     for (var i = 1; i < values.length; i++) {
-      product = _multiply(product, values[i].visit(this));
+      product = env._arith('__mul', product, values[i].visit(this), _multiply);
     }
     return product;
   }
 
   @override
-  Object? visitDivide(Divide value) =>
-      _divide(value.left.visit(this), value.right.visit(this));
+  Object? visitDivide(Divide value) => _arith('__div', value, _divide);
 
   @override
-  Object? visitModulo(Modulo value) =>
-      _modulo(value.left.visit(this), value.right.visit(this));
+  Object? visitModulo(Modulo value) => _arith('__mod', value, _modulo);
 
   @override
-  Object? visitExponent(Exponent value) =>
-      _power(value.left.visit(this), value.right.visit(this));
+  Object? visitExponent(Exponent value) => _arith('__pow', value, _power);
 
   @override
   Object? visitFloorDivide(FloorDivide value) =>
-      _floorDivide(value.left.visit(this), value.right.visit(this));
+      _arith('__idiv', value, _floorDivide);
 
   @override
-  Object? visitBitAnd(BitAnd value) => _bits(value, (a, b) => a & b);
+  Object? visitBitAnd(BitAnd value) => _bits('__band', value, (a, b) => a & b);
 
   @override
-  Object? visitBitOr(BitOr value) => _bits(value, (a, b) => a | b);
+  Object? visitBitOr(BitOr value) => _bits('__bor', value, (a, b) => a | b);
 
   @override
-  Object? visitBitXor(BitXor value) => _bits(value, (a, b) => a ^ b);
+  Object? visitBitXor(BitXor value) => _bits('__bxor', value, (a, b) => a ^ b);
 
   @override
-  Object? visitShiftLeft(ShiftLeft value) => _bits(value, _shiftLeft);
+  Object? visitShiftLeft(ShiftLeft value) => _bits('__shl', value, _shiftLeft);
 
   @override
   Object? visitShiftRight(ShiftRight value) =>
-      _bits(value, (a, b) => _shiftLeft(a, -b));
+      _bits('__shr', value, (a, b) => _shiftLeft(a, -b));
 
-  int _bits(BinaryNumberOp op, int Function(int, int) f) =>
-      f(_bitOperand(op.left.visit(this)), _bitOperand(op.right.visit(this)));
+  Object? _arith(
+    String event,
+    BinaryNumberOp op,
+    Object? Function(Object?, Object?) raw,
+  ) => env._arith(event, op.left.visit(this), op.right.visit(this), raw);
+
+  Object? _bits(String event, BinaryNumberOp op, int Function(int, int) f) =>
+      _arith(event, op, (a, b) => f(_bitOperand(a), _bitOperand(b)));
 
   @override
-  Object? visitBitNot(BitNot value) => ~_bitOperand(value.value.visit(this));
+  Object? visitBitNot(BitNot value) => env._unaryArith(
+    '__bnot',
+    value.value.visit(this),
+    (a) => ~_bitOperand(a),
+  );
 
   @override
   Object? visitDo(Do value) {
@@ -1381,19 +1385,10 @@ TableInstance _createStringLibrary(LuaEnv env) {
   return stringTable;
 }
 
-Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
+Map<String, LuaFunction> _getStandardLibrary() {
   return {
     // Basic functions
-    'print': (args) {
-      final text = args.map(_luaToString).join('\t');
-      output.writeLine(text);
-      return null;
-    },
     'type': (args) => _luaType(args.firstOrNull),
-    'tostring': (args) {
-      if (args.isEmpty) return 'nil';
-      return _luaToString(args.first);
-    },
     'tonumber': (args) {
       if (args.isEmpty) _badArgument(1, 'tonumber', 'value expected');
       final base = args.length > 1 ? args[1] : null;
@@ -1408,7 +1403,6 @@ Map<String, LuaFunction> _getStandardLibrary(LuaOutputWriter output) {
     },
 
     // Table iteration functions
-    'pairs': (args) => [_next, _tableArg(args, 1, 'pairs'), null],
     'ipairs': (args) => [_ipairsStep, _tableArg(args, 1, 'ipairs'), 0],
     'next': _next,
 
