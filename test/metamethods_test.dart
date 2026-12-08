@@ -360,7 +360,10 @@ local t = setmetatable({}, {__tostring = function(self) return "<named>" end})
     });
 
     test('tostring needs an argument', () {
-      expect(() => run('return tostring()'), throwsA(isA<LuaError>()));
+      expect(
+        () => run('return tostring()'),
+        throwsA(isA<EvaluationException>()),
+      );
     });
 
     test('may return a number but nothing else', () {
