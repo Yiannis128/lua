@@ -32,6 +32,7 @@
  - `do ... end` blocks parse. The `__newindex`, `__lt` and `__le` metamethods (`table.sort` honours `__lt`), and `getmetatable` returns the string metatable for a string.
  - The `__eq`, `__concat`, `__len` and `__call` metamethods, and `__metatable`, which `getmetatable` returns and which stops `setmetatable`. `..` is right associative.
  - The arithmetic and bitwise metamethods (`__add` ... `__idiv`, `__unm`, `__band` ... `__shr`, `__bnot`), `__tostring` (`tostring`, `print`, `string.format('%s')`) and `__pairs`. `tostring()` with no argument is an error, as in Lua.
+ - `tostring` names a table by its metatable's `__name`. `ipairs` reads through `__index`, and `table.concat` through `__index` and `__len`.
  - An integral float table key is the integer (`t[1.0]` is `t[1]`). Concatenating a non-string, non-number is an error.
 
 ## 0.2.0

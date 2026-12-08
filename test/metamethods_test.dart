@@ -408,4 +408,78 @@ return n
       expect(result, 2);
     });
   });
+
+  group('__name', () {
+    test('tostring names the table by it', () {
+      final result = run(r'''
+local t = setmetatable({}, {__name = "Point"})
+return tostring(t):match("^Point: %x+$") ~= nil
+''');
+
+      expect(result, true);
+    });
+
+    test('__tostring wins over it, and a non-string is ignored', () {
+      final result = run('''
+local named = setmetatable({}, {__name = "Point", __tostring = function() return "p" end})
+local odd = setmetatable({}, {__name = 1})
+return tostring(named), tostring(odd):match("^table: ") ~= nil
+''');
+
+      expect(result, ['p', true]);
+    });
+  });
+
+  group('table access through metamethods', () {
+    const proxy = '''
+local backing = {"a", "b", "c"}
+local proxy = setmetatable({}, {
+  __index = function(_, i) return backing[i] end,
+  __len = function() return #backing end,
+})
+''';
+
+    test('ipairs reads through __index', () {
+      final result = run('''
+$proxy
+local out = {}
+for i, v in ipairs(proxy) do out[#out + 1] = i .. v end
+return table.concat(out, ",")
+''');
+
+      expect(result, '1a,2b,3c');
+    });
+
+    test('table.concat reads through __index and __len', () {
+      final result = run(
+        '$proxy return table.concat(proxy, "-"), table.concat(proxy, "", 2)',
+      );
+
+      expect(result, ['a-b-c', 'bc']);
+    });
+
+    test('table.concat does not ask for the length when given the end', () {
+      final result = run('''
+local t = setmetatable({"x", "y"}, {__len = function() error("asked") end})
+return table.concat(t, "", 1, 2)
+''');
+
+      expect(result, 'xy');
+    });
+
+    test('a length that is not an integer is an error', () {
+      expect(
+        () => run(
+          'return table.concat(setmetatable({}, {__len = function() return "x" end}))',
+        ),
+        throwsA(
+          isA<EvaluationException>().having(
+            (e) => e.message,
+            'message',
+            'object length is not an integer',
+          ),
+        ),
+      );
+    });
+  });
 }

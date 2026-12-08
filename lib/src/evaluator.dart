@@ -1105,12 +1105,6 @@ Object? _next(List<Object?> args) {
 }
 
 /// The function `ipairs` returns: `t[i + 1]` after index `i`, until a nil.
-Object? _ipairsStep(List<Object?> args) {
-  final i = _intArg(args, 2, 'ipairs') + 1;
-  final value = _tableArg(args, 1, 'ipairs').fields[i];
-  return value == null ? null : [i, value];
-}
-
 // Create math library table
 /// Results `table.unpack` may return at once, Lua's `LUAI_MAXSTACK`.
 const _maxUnpack = 1000000;
@@ -1193,12 +1187,14 @@ TableInstance _createTableLibrary(LuaEnv env) {
             ? ''
             : _strArg(args, 2, 'concat');
         final first = _intArg(args, 3, 'concat', 1);
-        final last = _intArg(args, 4, 'concat', t.length);
+        final last = args.elementAtOrNull(3) == null
+            ? env._integerLength(t)
+            : _intArg(args, 4, 'concat');
         if (last >= first) env._charge(last - first);
         final separator = _luaToString(sep);
         final out = StringBuffer();
         for (var i = first; i <= last; i++) {
-          final v = t.fields[i];
+          final v = env._index(t, i);
           if (v is! String && v is! num) {
             throw EvaluationException(
               "invalid value (at index $i) in table for 'concat'",
@@ -1396,7 +1392,6 @@ Map<String, LuaFunction> _getStandardLibrary() {
     },
 
     // Table iteration functions
-    'ipairs': (args) => [_ipairsStep, _tableArg(args, 1, 'ipairs'), 0],
     'next': _next,
 
     // Raw table access functions
@@ -1425,6 +1420,9 @@ String _luaType(Object? value) => switch (value) {
   _ => 'userdata',
 };
 
+/// What tostring writes after a table's or function's type.
+String _address(Object value) => value.hashCode.toRadixString(16);
+
 String _luaToString(Object? value) {
   if (value == null) return 'nil';
   if (value is bool) return value.toString();
@@ -1433,10 +1431,10 @@ String _luaToString(Object? value) {
   }
   if (value is String) return value;
   if (value is TableInstance) {
-    return 'table: ${value.hashCode.toRadixString(16)}';
+    return 'table: ${_address(value)}';
   }
   if (value is _LuaFunction || value is LuaFunction) {
-    return 'function: ${value.hashCode.toRadixString(16)}';
+    return 'function: ${_address(value)}';
   }
   if (value is LuaDartObject) return value.dartObject.toString();
   return value.toString();

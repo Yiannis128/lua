@@ -172,6 +172,21 @@ extension _Metamethods on LuaEnv {
     return _callFirst(handler, [a, b]);
   }
 
+  /// `#value` as the table library takes it, after luaL_len: an integer.
+  int _integerLength(Object? value) {
+    final n = _length(value);
+    return (n is num ? _exactInt(n) : null) ??
+        (throw EvaluationException('object length is not an integer'));
+  }
+
+  /// One step of `ipairs`: the entry after the index [args] holds, read
+  /// through `__index`, until one is nil.
+  Object? _ipairsStep(List<Object?> args) {
+    final i = _intArg(args, 2, 'ipairs') + 1;
+    final value = _index(args.firstOrNull, i);
+    return value == null ? null : [i, value];
+  }
+
   /// Lua's `#value`: a string's length, else a table's `__len` or border.
   Object? _length(Object? value) {
     if (value is String) return value.length;
@@ -208,11 +223,16 @@ extension _Metamethods on LuaEnv {
   }
 
   /// Lua's `tostring(value)`: what a `__tostring` returns (a string or a
-  /// number), else the raw text.
+  /// number), else the raw text, named by a `__name` if there is one.
   String _toString(Object? value) {
     if (value is num || value is String) return _luaToString(value);
     final handler = _metamethod(value, '__tostring');
-    if (handler == null) return _luaToString(value);
+    if (handler == null) {
+      final name = _metamethod(value, '__name');
+      return name is String
+          ? '$name: ${_address(value!)}'
+          : _luaToString(value);
+    }
     final text = _callFirst(handler, [value]);
     if (text is! String && text is! num) {
       throw EvaluationException("'__tostring' must return a string");
@@ -222,7 +242,8 @@ extension _Metamethods on LuaEnv {
 }
 
 /// The basic functions a metatable changes: `print` and `tostring` honour
-/// `__tostring`, `pairs` honours `__pairs`, and `getmetatable` and
+/// `__tostring` and `__name`, `pairs` honours `__pairs`, `ipairs` reads
+/// through `__index`, and `getmetatable` and
 /// `setmetatable` honour a `__metatable` field, which `getmetatable` returns
 /// in place of the metatable and which forbids changing it.
 Map<String, LuaFunction> _createMetatableFunctions(LuaEnv env) => {
@@ -240,6 +261,7 @@ Map<String, LuaFunction> _createMetatableFunctions(LuaEnv env) => {
     final results = _asList(env._invokeCounted(handler, [args.first]));
     return [for (var i = 0; i < 3; i++) results.elementAtOrNull(i)];
   },
+  'ipairs': (args) => [env._ipairsStep, _tableArg(args, 1, 'ipairs'), 0],
   'getmetatable': (args) {
     final value = args.firstOrNull;
     return env._metamethod(value, '__metatable') ?? env._metatable(value);
