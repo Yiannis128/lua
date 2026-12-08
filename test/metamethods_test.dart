@@ -477,6 +477,39 @@ return table.concat(t, "", 1, 2)
       expect(result, 'xy');
     });
 
+    const logged = '''
+local backing, writes = {}, {}
+local proxy = setmetatable({}, {
+  __index = function(_, i) return backing[i] end,
+  __newindex = function(_, i, v) writes[#writes + 1] = i; backing[i] = v end,
+  __len = function() return #backing end,
+})
+''';
+
+    test('table.insert and table.remove go through __newindex', () {
+      final result = run('''
+$logged
+table.insert(proxy, "a")
+table.insert(proxy, "c")
+table.insert(proxy, 2, "b")
+local removed = table.remove(proxy, 1)
+return removed, backing[1], backing[2], backing[3], rawget(proxy, 1), #writes > 0
+''');
+
+      expect(result, ['a', 'b', 'c', null, null, true]);
+    });
+
+    test('table.unpack and table.sort read through __index and __len', () {
+      final result = run('''
+$logged
+backing[1], backing[2], backing[3] = 3, 1, 2
+table.sort(proxy)
+return table.unpack(proxy)
+''');
+
+      expect(result, [1, 2, 3]);
+    });
+
     test('a length that is not an integer is an error', () {
       expect(
         () => run(

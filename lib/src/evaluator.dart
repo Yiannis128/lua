@@ -1142,14 +1142,26 @@ TableInstance _createTableLibrary(LuaEnv env) {
     return env._lessThan(a, b);
   }
 
+  // Entries are read and written as `t[i]` and `#t` are, through `__index`,
+  // `__newindex` and `__len`, after ltablib.c's lua_geti, lua_seti, luaL_len.
+  Object? get(TableInstance t, int i) => env._index(t, i);
+  void set(TableInstance t, int i, Object? value) => env._store(t, i, value);
+
+  // The end argument [n], else `#t`, asked for only then: __len may have
+  // effects.
+  int last(List<Object?> args, int n, TableInstance t, String function) =>
+      args.elementAtOrNull(n - 1) == null
+      ? env._integerLength(t)
+      : _intArg(args, n, function);
+
   return TableInstance()
     ..fields.addAll({
       'insert': (List<Object?> args) {
         final t = _tableArg(args, 1, 'insert');
-        final end = t.length + 1; // first empty element
+        final end = env._integerLength(t) + 1; // first empty element
         switch (args.length) {
           case 2:
-            t.fields[end] = args[1];
+            set(t, end, args[1]);
           case 3:
             final pos = _intArg(args, 2, 'insert');
             if (pos < 1 || pos > end) {
@@ -1157,9 +1169,9 @@ TableInstance _createTableLibrary(LuaEnv env) {
             }
             env._charge(end - pos);
             for (var i = end; i > pos; i--) {
-              t.fields[i] = t.fields[i - 1];
+              set(t, i, get(t, i - 1));
             }
-            t.fields[pos] = args[2];
+            set(t, pos, args[2]);
           default:
             throw EvaluationException("wrong number of arguments to 'insert'");
         }
@@ -1167,17 +1179,17 @@ TableInstance _createTableLibrary(LuaEnv env) {
       },
       'remove': (List<Object?> args) {
         final t = _tableArg(args, 1, 'remove');
-        final size = t.length;
+        final size = env._integerLength(t);
         var pos = _intArg(args, 2, 'remove', size);
         if (pos != size && (pos < 1 || pos > size + 1)) {
           _badArgument(2, 'remove', 'position out of bounds');
         }
-        final removed = t.fields[pos];
+        final removed = get(t, pos);
         if (pos < size) env._charge(size - pos);
         for (; pos < size; pos++) {
-          t.fields[pos] = t.fields[pos + 1];
+          set(t, pos, get(t, pos + 1));
         }
-        t.fields.remove(pos);
+        set(t, pos, null);
         return removed;
       },
       'concat': (List<Object?> args) {
@@ -1186,22 +1198,19 @@ TableInstance _createTableLibrary(LuaEnv env) {
             ? ''
             : _strArg(args, 2, 'concat');
         final first = _intArg(args, 3, 'concat', 1);
-        // `#t` only when no end is given: __len may have effects.
-        final last = args.elementAtOrNull(3) == null
-            ? env._integerLength(t)
-            : _intArg(args, 4, 'concat');
-        if (last >= first) env._charge(last - first);
+        final end = last(args, 4, t, 'concat');
+        if (end >= first) env._charge(end - first);
         final separator = _luaToString(sep);
         final out = StringBuffer();
-        for (var i = first; i <= last; i++) {
-          final v = env._index(t, i);
+        for (var i = first; i <= end; i++) {
+          final v = get(t, i);
           if (v is! String && v is! num) {
             throw EvaluationException(
               "invalid value (at index $i) in table for 'concat'",
             );
           }
           out.write(_luaToString(v));
-          if (i < last) out.write(separator);
+          if (i < end) out.write(separator);
           env._checkLength(out.length);
         }
         return out.toString();
@@ -1211,14 +1220,14 @@ TableInstance _createTableLibrary(LuaEnv env) {
       'unpack': (List<Object?> args) {
         final t = _tableArg(args, 1, 'unpack');
         final first = _intArg(args, 2, 'unpack', 1);
-        final last = _intArg(args, 3, 'unpack', t.length);
-        if (first > last) return <Object?>[];
-        final count = last - first; // negative when it overflowed
+        final end = last(args, 3, t, 'unpack');
+        if (first > end) return <Object?>[];
+        final count = end - first; // negative when it overflowed
         if (count < 0 || count >= _maxUnpack) {
           throw EvaluationException('too many results to unpack');
         }
         env._charge(count);
-        return [for (var i = first; i <= last; i++) t.fields[i]];
+        return [for (var i = first; i <= end; i++) get(t, i)];
       },
       'sort': (List<Object?> args) {
         final t = _tableArg(args, 1, 'sort');
@@ -1226,13 +1235,13 @@ TableInstance _createTableLibrary(LuaEnv env) {
         if (comparator != null && !_isCallable(comparator)) {
           _typeError(args, 2, 'sort', 'function');
         }
-        final n = t.length;
+        final n = env._integerLength(t);
         env._charge(n);
-        final values = [for (var i = 1; i <= n; i++) t.fields[i]];
+        final values = [for (var i = 1; i <= n; i++) get(t, i)];
         // Lua's sort only asks "less than?", and is not stable either.
         values.sort((a, b) => lessThan(a, b, comparator) ? -1 : 1);
         for (var i = 0; i < n; i++) {
-          t.fields[i + 1] = values[i];
+          set(t, i + 1, values[i]);
         }
         return null;
       },
