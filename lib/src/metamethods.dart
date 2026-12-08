@@ -204,15 +204,16 @@ extension _Metamethods on LuaEnv {
   Object? _unaryArith(String event, Object? a, Object? Function(Object?) raw) =>
       _arith(event, a, a, (a, _) => raw(a));
 
-  /// Lua's `tostring(value)`: what a `__tostring` returns, else the raw text.
+  /// Lua's `tostring(value)`: what a `__tostring` returns (a string or a
+  /// number), else the raw text.
   String _toString(Object? value) {
     final handler = _metamethod(value, '__tostring');
     if (handler == null) return _luaToString(value);
     final text = _callFirst(handler, [value]);
-    if (text is! String) {
+    if (text is! String && text is! num) {
       throw EvaluationException("'__tostring' must return a string");
     }
-    return text;
+    return _luaToString(text);
   }
 }
 
