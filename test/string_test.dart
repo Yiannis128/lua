@@ -172,6 +172,10 @@ void main() {
       ]).evaluate(env: env);
       expect(result2, 'Line 1\nLine 2');
     });
+
+    test('concatenate no values', () {
+      expect(Concatenate([]).evaluate(env: LuaEnv()), '');
+    });
   });
 
   group('string assignment and variables', () {

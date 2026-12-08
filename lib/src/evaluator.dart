@@ -486,6 +486,7 @@ class _Context extends Visitor<Object?> {
   @override
   Object? visitConcatenate(Concatenate value) {
     final values = [for (final e in value.values) e.visit(this)];
+    if (values.isEmpty) return '';
     return values.reversed.reduce((right, left) => env._concat(left, right));
   }
 
