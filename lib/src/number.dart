@@ -25,8 +25,14 @@ num? luaParseNumber(String text) {
   return negative ? -d : d;
 }
 
-const maxInteger = 0x7fffffffffffffff;
-const minInteger = -0x8000000000000000;
+/// Whether ints are JavaScript numbers, as on the web, where the largest
+/// exact one is 2^53 - 1 rather than Lua's 2^63 - 1.
+const _webInts = identical(1, 1.0);
+
+// Shifted rather than written out: dart2js refuses a literal it cannot
+// represent, even in a branch the web never takes.
+const maxInteger = _webInts ? 0x1fffffffffffff : -1 >>> 1;
+const minInteger = -maxInteger - 1;
 
 final _numeral = RegExp(
   r'^([+-]?)(?:0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?(?:[pP]([+-]?\d+))?'

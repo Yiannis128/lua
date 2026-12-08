@@ -15,6 +15,7 @@
  - `string.format` follows C's printf for `%d %i %c %o %x %X %e %E %f %F %g %G %a %A %s %q %p`, with flags, width and precision.
  - `for ... in` takes any iterator function, with Lua's state and control values.
  - Integers and floats are distinct, as in Lua 5.4: `+ - *` keep integers (wrapping on overflow), `/` and `^` give floats, `//` and `%` floor, and `tostring` writes floats with `%.14g` (`1.0`, `1e+15`). Breaking: `10 / 2` prints `5.0`.
+ - The package still compiles with dart2js: `math.maxinteger` is 2^53 - 1 on the web, where ints are JavaScript numbers. A test compiles the example to JavaScript.
  - `//`, `& | ~ << >>` and unary `~`, at Lua 5.4's precedence; `2^-1` and repeated unary operators parse.
  - Numerals: hex, exponents, hex floats (`0x1p4`), `.5` and `5.`; strings that read as numbers take part in arithmetic.
  - `math` after lmathlib.c: `type`, `tointeger`, `ult`, `maxinteger`, `mininteger`, `atan(y, x)`, `log(x, base)`, `randomseed`, and `floor`/`ceil` returning integers. `tonumber(s, base)`.
