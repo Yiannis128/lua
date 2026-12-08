@@ -18,9 +18,13 @@ extension _Metamethods on LuaEnv {
   Object? _binaryMetamethod(Object? a, Object? b, String event) =>
       _metamethod(a, event) ?? _metamethod(b, event);
 
+  /// The first value [function] returns when called with [args].
+  Object? _callFirst(Object? function, List<Object?> args) =>
+      _first(_invokeCounted(function, args));
+
   /// Whether [function] called with [a] and [b] returns a true value.
-  bool _test(Object? function, Object? a, Object? b) =>
-      !_isFalse(_first(_invokeCounted(function, [a, b])));
+  bool _callsTrue(Object? function, Object? a, Object? b) =>
+      !_isFalse(_callFirst(function, [a, b]));
 
   /// Calls [function], or a table through its `__call`, which gets the table
   /// before [args].
@@ -48,12 +52,77 @@ extension _Metamethods on LuaEnv {
     return _invokeCounted(handler, [function, ...args], error);
   }
 
+  /// `table[key]` as Lua reads it: a table's own entry, else what its
+  /// metatable's `__index` gives, a table to look in or a function to call.
+  Object? _index(Object? table, Object? key) {
+    // Lua's MAXTAGLOOP: a longer chain of `__index` tables is taken as a loop.
+    for (var i = 0; i < 2000; i++) {
+      final Object? handler;
+      if (table is TableInstance) {
+        final value = table.fields[key];
+        if (value != null) return value;
+        handler = table.metatable?.fields['__index'];
+        if (handler == null) return null;
+      } else if (table is LuaExternalObject) {
+        if (key is String) return table.getProperty(key);
+        throw EvaluationException(
+          'External object index must be a string, got: $key',
+        );
+      } else {
+        handler = _metamethod(table, '__index');
+        if (handler == null) {
+          throw EvaluationException(
+            'attempt to index a ${_luaType(table)} value',
+          );
+        }
+      }
+      if (_isCallable(handler)) {
+        return _callFirst(handler, [table, key]);
+      }
+      table = handler;
+    }
+    throw EvaluationException("'__index' chain too long; possibly a loop");
+  }
+
+  /// `table[key] = value` as Lua writes it: into a table's own entry if it
+  /// has one, else where its metatable's `__newindex` says, a table to write
+  /// to or a function to call.
+  void _store(Object? table, Object? key, Object? value) {
+    for (var i = 0; i < 2000; i++) {
+      final Object? handler;
+      if (table is TableInstance) {
+        handler = table.metatable?.fields['__newindex'];
+        if (handler == null || table.fields[key] != null) {
+          return table.set(key, value);
+        }
+      } else if (table is LuaExternalObject) {
+        if (key is String) return table.setProperty(key, value);
+        throw EvaluationException(
+          'External object index must be a string, got: $key',
+        );
+      } else {
+        handler = _metamethod(table, '__newindex');
+        if (handler == null) {
+          throw EvaluationException(
+            'attempt to index a ${_luaType(table)} value',
+          );
+        }
+      }
+      if (_isCallable(handler)) {
+        _invokeCounted(handler, [table, key, value]);
+        return;
+      }
+      table = handler;
+    }
+    throw EvaluationException("'__newindex' chain too long; possibly a loop");
+  }
+
   /// Lua's `a == b`: raw equality, else for two tables a `__eq` of either.
   bool _equals(Object? a, Object? b) {
     if (a == b) return true;
     if (a is! TableInstance || b is! TableInstance) return false;
     final handler = _binaryMetamethod(a, b, '__eq');
-    return handler != null && _test(handler, a, b);
+    return handler != null && _callsTrue(handler, a, b);
   }
 
   /// Lua's `a < b`, or `a <= b` with [orEqual]: numbers and strings compare
@@ -65,13 +134,24 @@ extension _Metamethods on LuaEnv {
       return orEqual ? c <= 0 : c < 0;
     }
     final handler = _binaryMetamethod(a, b, orEqual ? '__le' : '__lt');
-    if (handler != null) return _test(handler, a, b);
+    if (handler != null) return _callsTrue(handler, a, b);
     final (ta, tb) = (_luaType(a), _luaType(b));
     throw EvaluationException(
       ta == tb
           ? 'attempt to compare two $ta values'
           : 'attempt to compare $ta with $tb',
     );
+  }
+
+  /// Lua's `v1 .. v2 .. vn`, which is right associative: `a .. b .. c` is
+  /// `a .. (b .. c)`.
+  Object? _concatAll(List<Object?> values) {
+    if (values.isEmpty) return '';
+    var result = values.last;
+    for (var i = values.length - 2; i >= 0; i--) {
+      result = _concat(values[i], result);
+    }
+    return result;
   }
 
   /// Lua's `a .. b`: strings and numbers join, anything else goes through a
@@ -89,14 +169,14 @@ extension _Metamethods on LuaEnv {
         'attempt to concatenate a ${_luaType(culprit)} value',
       );
     }
-    return _first(_invokeCounted(handler, [a, b]));
+    return _callFirst(handler, [a, b]);
   }
 
   /// Lua's `#value`: a string's length, else a table's `__len` or border.
   Object? _length(Object? value) {
     if (value is String) return value.length;
     final handler = _metamethod(value, '__len');
-    if (handler != null) return _first(_invokeCounted(handler, [value]));
+    if (handler != null) return _callFirst(handler, [value]);
     if (value is TableInstance) return value.length;
     throw EvaluationException(
       'attempt to get length of a ${_luaType(value)} value',
@@ -109,8 +189,8 @@ extension _Metamethods on LuaEnv {
 /// changing it.
 Map<String, LuaFunction> _createMetatableFunctions(LuaEnv env) => {
   'getmetatable': (args) {
-    final metatable = env._metatable(args.firstOrNull);
-    return metatable?.fields['__metatable'] ?? metatable;
+    final value = args.firstOrNull;
+    return env._metamethod(value, '__metatable') ?? env._metatable(value);
   },
   'setmetatable': (args) {
     if (args.length < 2) return args.isNotEmpty ? args[0] : null;
@@ -122,7 +202,7 @@ Map<String, LuaFunction> _createMetatableFunctions(LuaEnv env) => {
     if (metatable != null && metatable is! TableInstance) {
       throw EvaluationException('metatable must be a table or nil');
     }
-    if (table.metatable?.fields['__metatable'] != null) {
+    if (env._metamethod(table, '__metatable') != null) {
       throw EvaluationException('cannot change a protected metatable');
     }
     table.metatable = metatable as TableInstance?;

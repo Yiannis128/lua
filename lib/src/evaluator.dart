@@ -361,44 +361,12 @@ class _Context extends Visitor<Object?> {
   @override
   Object? visitIndex(Index value) {
     final table = value.table.visit(this);
-    return _index(table, value.key.visit(this));
+    return env._index(table, value.key.visit(this));
   }
 
   @override
   Object? visitFieldAccess(FieldAccess value) =>
-      _index(value.table.visit(this), value.field);
-
-  /// `table[key]` as Lua reads it: a table's own entry, else what its
-  /// metatable's `__index` gives, a table to look in or a function to call.
-  Object? _index(Object? table, Object? key) {
-    // Lua's MAXTAGLOOP: a longer chain of `__index` tables is taken as a loop.
-    for (var i = 0; i < 2000; i++) {
-      final Object? handler;
-      if (table is TableInstance) {
-        final value = table.fields[key];
-        if (value != null) return value;
-        handler = table.metatable?.fields['__index'];
-        if (handler == null) return null;
-      } else if (table is LuaExternalObject) {
-        if (key is String) return table.getProperty(key);
-        throw EvaluationException(
-          'External object index must be a string, got: $key',
-        );
-      } else {
-        handler = env._metamethod(table, '__index');
-        if (handler == null) {
-          throw EvaluationException(
-            'attempt to index a ${_luaType(table)} value',
-          );
-        }
-      }
-      if (_isCallable(handler)) {
-        return _first(env._invokeCounted(handler, [table, key]));
-      }
-      table = handler;
-    }
-    throw EvaluationException("'__index' chain too long; possibly a loop");
-  }
+      env._index(value.table.visit(this), value.field);
 
   @override
   Object? visitAnd(And value) {
@@ -482,12 +450,9 @@ class _Context extends Visitor<Object?> {
     return env._lessThan(value.right.visit(this), left, orEqual: true);
   }
 
-  // `..` is right associative: `a .. b .. c` is `a .. (b .. c)`.
   @override
   Object? visitConcatenate(Concatenate value) {
-    final values = [for (final e in value.values) e.visit(this)];
-    if (values.isEmpty) return '';
-    return values.reversed.reduce((right, left) => env._concat(left, right));
+    return env._concatAll([for (final e in value.values) e.visit(this)]);
   }
 
   @override
@@ -586,43 +551,10 @@ class _Context extends Visitor<Object?> {
       if (value.targets[i] is VarRef) {
         _set(false, key as String, values[i]);
       } else {
-        _store(table, key, values[i]);
+        env._store(table, key, values[i]);
       }
     }
     return values.length == 1 ? values.single : values;
-  }
-
-  /// `table[key] = value` as Lua writes it: into a table's own entry if it
-  /// has one, else where its metatable's `__newindex` says, a table to write
-  /// to or a function to call.
-  void _store(Object? table, Object? key, Object? value) {
-    for (var i = 0; i < 2000; i++) {
-      final Object? handler;
-      if (table is TableInstance) {
-        handler = table.metatable?.fields['__newindex'];
-        if (handler == null || table.fields[key] != null) {
-          return table.set(key, value);
-        }
-      } else if (table is LuaExternalObject) {
-        if (key is String) return table.setProperty(key, value);
-        throw EvaluationException(
-          'External object index must be a string, got: $key',
-        );
-      } else {
-        handler = env._metamethod(table, '__newindex');
-        if (handler == null) {
-          throw EvaluationException(
-            'attempt to index a ${_luaType(table)} value',
-          );
-        }
-      }
-      if (_isCallable(handler)) {
-        env._invokeCounted(handler, [table, key, value]);
-        return;
-      }
-      table = handler;
-    }
-    throw EvaluationException("'__newindex' chain too long; possibly a loop");
   }
 
   /// Evaluates [expressions] left to right: a call or `...` in last place
@@ -692,7 +624,7 @@ class _Context extends Visitor<Object?> {
         return env._invokeCounted(function, _values(e.args));
       case MethodCall():
         final object = e.object.visit(this);
-        final function = _index(object, e.method);
+        final function = env._index(object, e.method);
         return env._invokeCounted(
           function,
           [object, ..._values(e.args)],
@@ -861,9 +793,9 @@ class _Context extends Visitor<Object?> {
     );
     var table = lookup(value.path.first);
     for (final name in value.path.skip(1)) {
-      table = _index(table, name);
+      table = env._index(table, name);
     }
-    _store(table, value.name, function);
+    env._store(table, value.name, function);
     return function;
   }
 
@@ -1215,7 +1147,7 @@ int _intArg(List<Object?> args, int n, String function, [int? byDefault]) {
 TableInstance _createTableLibrary(LuaEnv env) {
   bool lessThan(Object? a, Object? b, Object? comparator) {
     if (comparator != null) {
-      return env._test(comparator, a, b);
+      return env._callsTrue(comparator, a, b);
     }
     return env._lessThan(a, b);
   }
