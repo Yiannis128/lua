@@ -201,12 +201,16 @@ extension _Metamethods on LuaEnv {
 
   /// `-a` or `~a` as [_arith] does them; the metamethod gets [a] twice, as
   /// in Lua.
-  Object? _unaryArith(String event, Object? a, Object? Function(Object?) raw) =>
-      _arith(event, a, a, (a, _) => raw(a));
+  Object? _unaryArith(String event, Object? a, Object? Function(Object?) raw) {
+    if (a is num || a is String) return raw(a);
+    final handler = _metamethod(a, event);
+    return handler == null ? raw(a) : _callFirst(handler, [a, a]);
+  }
 
   /// Lua's `tostring(value)`: what a `__tostring` returns (a string or a
   /// number), else the raw text.
   String _toString(Object? value) {
+    if (value is num || value is String) return _luaToString(value);
     final handler = _metamethod(value, '__tostring');
     if (handler == null) return _luaToString(value);
     final text = _callFirst(handler, [value]);

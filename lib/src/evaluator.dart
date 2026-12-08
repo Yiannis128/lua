@@ -454,72 +454,65 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  Object? visitAdd(Add value) {
-    final values = value.values;
-    var sum = values.first.visit(this);
-    for (var i = 1; i < values.length; i++) {
-      sum = env._arith('__add', sum, values[i].visit(this), _add);
-    }
-    return sum;
-  }
+  Object? visitAdd(Add value) => _fold('__add', value.values, _add);
 
   @override
-  Object? visitSubtract(Subtract value) => _arith('__sub', value, _subtract);
+  Object? visitSubtract(Subtract value) => _binary('__sub', value, _subtract);
 
   @override
-  Object? visitMultiply(Multiply value) {
-    final values = value.values;
-    var product = values.first.visit(this);
-    for (var i = 1; i < values.length; i++) {
-      product = env._arith('__mul', product, values[i].visit(this), _multiply);
-    }
-    return product;
-  }
+  Object? visitMultiply(Multiply value) =>
+      _fold('__mul', value.values, _multiply);
 
   @override
-  Object? visitDivide(Divide value) => _arith('__div', value, _divide);
+  Object? visitDivide(Divide value) => _binary('__div', value, _divide);
 
   @override
-  Object? visitModulo(Modulo value) => _arith('__mod', value, _modulo);
+  Object? visitModulo(Modulo value) => _binary('__mod', value, _modulo);
 
   @override
-  Object? visitExponent(Exponent value) => _arith('__pow', value, _power);
+  Object? visitExponent(Exponent value) => _binary('__pow', value, _power);
 
   @override
   Object? visitFloorDivide(FloorDivide value) =>
-      _arith('__idiv', value, _floorDivide);
+      _binary('__idiv', value, _floorDivide);
 
   @override
-  Object? visitBitAnd(BitAnd value) => _bits('__band', value, (a, b) => a & b);
+  Object? visitBitAnd(BitAnd value) => _binary('__band', value, _bitAnd);
 
   @override
-  Object? visitBitOr(BitOr value) => _bits('__bor', value, (a, b) => a | b);
+  Object? visitBitOr(BitOr value) => _binary('__bor', value, _bitOr);
 
   @override
-  Object? visitBitXor(BitXor value) => _bits('__bxor', value, (a, b) => a ^ b);
+  Object? visitBitXor(BitXor value) => _binary('__bxor', value, _bitXor);
 
   @override
-  Object? visitShiftLeft(ShiftLeft value) => _bits('__shl', value, _shiftLeft);
+  Object? visitShiftLeft(ShiftLeft value) => _binary('__shl', value, _shl);
 
   @override
-  Object? visitShiftRight(ShiftRight value) =>
-      _bits('__shr', value, (a, b) => _shiftLeft(a, -b));
+  Object? visitShiftRight(ShiftRight value) => _binary('__shr', value, _shr);
 
-  Object? _arith(
+  @override
+  Object? visitBitNot(BitNot value) =>
+      env._unaryArith('__bnot', value.value.visit(this), _bitNot);
+
+  Object? _binary(
     String event,
     BinaryNumberOp op,
     Object? Function(Object?, Object?) raw,
   ) => env._arith(event, op.left.visit(this), op.right.visit(this), raw);
 
-  Object? _bits(String event, BinaryNumberOp op, int Function(int, int) f) =>
-      _arith(event, op, (a, b) => f(_bitOperand(a), _bitOperand(b)));
-
-  @override
-  Object? visitBitNot(BitNot value) => env._unaryArith(
-    '__bnot',
-    value.value.visit(this),
-    (a) => ~_bitOperand(a),
-  );
+  /// `a + b + c` (or `*`), left to right.
+  Object? _fold(
+    String event,
+    List<Expression> operands,
+    Object? Function(Object?, Object?) raw,
+  ) {
+    var result = operands.first.visit(this);
+    for (var i = 1; i < operands.length; i++) {
+      result = env._arith(event, result, operands[i].visit(this), raw);
+    }
+    return result;
+  }
 
   @override
   Object? visitDo(Do value) {

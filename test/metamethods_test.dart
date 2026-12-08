@@ -359,6 +359,10 @@ local t = setmetatable({}, {__tostring = function(self) return "<named>" end})
       expect(env.getOutput(), '<named>\t1\n');
     });
 
+    test('tostring needs an argument', () {
+      expect(() => run('return tostring()'), throwsA(isA<LuaError>()));
+    });
+
     test('may return a number but nothing else', () {
       final result = run(
         'return tostring(setmetatable({}, {__tostring = function() return 42 end}))',

@@ -124,6 +124,13 @@ num _modulo(Object? a, Object? b) {
 
 num _negate(Object? a) => -_arithOperand(a);
 
+int _bitAnd(Object? a, Object? b) => _bitOperand(a) & _bitOperand(b);
+int _bitOr(Object? a, Object? b) => _bitOperand(a) | _bitOperand(b);
+int _bitXor(Object? a, Object? b) => _bitOperand(a) ^ _bitOperand(b);
+int _shl(Object? a, Object? b) => _shiftLeft(_bitOperand(a), _bitOperand(b));
+int _shr(Object? a, Object? b) => _shiftLeft(_bitOperand(a), -_bitOperand(b));
+int _bitNot(Object? a) => ~_bitOperand(a);
+
 /// [x] shifted left by [n], right (logically) when [n] is negative.
 int _shiftLeft(int x, int n) {
   if (n <= -64 || n >= 64) return 0;
