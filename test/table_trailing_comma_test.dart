@@ -1,6 +1,8 @@
 import 'package:lua/lua.dart';
 import 'package:test/test.dart';
 
+import 'table_matcher.dart';
+
 void main() {
   group('table trailing comma basic tests', () {
     test('parse table with trailing comma after single element', () {
@@ -93,7 +95,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(result, TableInstance.fromMap({1: 1, 2: 2, 3: 3}));
+      expect(result, isTable({1: 1, 2: 2, 3: 3}));
     });
 
     test('evaluate named fields with trailing comma using return', () {
@@ -101,7 +103,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(result, TableInstance.fromMap({'name': 'test', 'value': 42}));
+      expect(result, isTable({'name': 'test', 'value': 42}));
     });
 
     test('evaluate mixed fields with trailing comma using return', () {
@@ -111,7 +113,7 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
+        isTable({
           1: 'first', // positional field
           'second': 'value', // named field
           100: 'indexed', // indexed field
@@ -160,7 +162,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(result, TableInstance.fromMap({'a': 1, 'b': 2}));
+      expect(result, isTable({'a': 1, 'b': 2}));
     });
 
     test('evaluate multi-line table with comment', () {
@@ -168,7 +170,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(result, TableInstance.fromMap({'x': 10, 'y': 20}));
+      expect(result, isTable({'x': 10, 'y': 20}));
     });
 
     test(
@@ -203,9 +205,9 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
+        isTable({
           'title': 'test',
-          'items': TableInstance.fromMap({1: 'a', 2: 'b', 3: 'c'}),
+          'items': isTable({1: 'a', 2: 'b', 3: 'c'}),
           'active': true,
         }),
       );
@@ -236,10 +238,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(
-        result,
-        TableInstance.fromMap({'id': 1, 'name': 'config', 'active': true}),
-      );
+      expect(result, isTable({'id': 1, 'name': 'config', 'active': true}));
     });
 
     test('parse table with numeric values and trailing comment', () {
@@ -268,10 +267,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(
-        result,
-        TableInstance.fromMap({'width': 1920, 'height': 1080, 'depth': 32}),
-      );
+      expect(result, isTable({'width': 1920, 'height': 1080, 'depth': 32}));
     });
 
     test('parse table with mixed numeric field types and trailing comment', () {
@@ -297,10 +293,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(
-        result,
-        TableInstance.fromMap({1: 100, 2: 200, 'total': 500, 5: 750}),
-      );
+      expect(result, isTable({1: 100, 2: 200, 'total': 500, 5: 750}));
     });
 
     // Documents current implementation capabilities and limitations

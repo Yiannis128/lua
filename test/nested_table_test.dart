@@ -1,6 +1,8 @@
 import 'package:lua/lua.dart';
 import 'package:test/test.dart';
 
+import 'table_matcher.dart';
+
 void main() {
   group('nested table parsing tests', () {
     test('parse simple nested table', () {
@@ -145,10 +147,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(
-        result,
-        TableInstance.fromMap({'inner': TableInstance.fromMap({})}),
-      );
+      expect(result, isTable({'inner': isTable({})}));
     });
 
     test('evaluate nested table with values', () {
@@ -158,8 +157,8 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
-          'config': TableInstance.fromMap({'x': 10, 'y': 20}),
+        isTable({
+          'config': isTable({'x': 10, 'y': 20}),
         }),
       );
     });
@@ -172,9 +171,9 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
-          'math': TableInstance.fromMap({'pi': 3.14}),
-          'physics': TableInstance.fromMap({'c': 299792458}),
+        isTable({
+          'math': isTable({'pi': 3.14}),
+          'physics': isTable({'c': 299792458}),
         }),
       );
     });
@@ -187,10 +186,10 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
-          'app': TableInstance.fromMap({
-            'config': TableInstance.fromMap({
-              'database': TableInstance.fromMap({'host': 'localhost'}),
+        isTable({
+          'app': isTable({
+            'config': isTable({
+              'database': isTable({'host': 'localhost'}),
             }),
           }),
         }),
@@ -204,10 +203,10 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
+        isTable({
           1: 100,
           2: 200,
-          'settings': TableInstance.fromMap({'debug': true}),
+          'settings': isTable({'debug': true}),
           3: 300,
         }),
       );
@@ -221,9 +220,9 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
-          'numbers': TableInstance.fromMap({1: 1, 2: 2, 3: 3}),
-          'letters': TableInstance.fromMap({1: 'a', 2: 'b', 3: 'c'}),
+        isTable({
+          'numbers': isTable({1: 1, 2: 2, 3: 3}),
+          'letters': isTable({1: 'a', 2: 'b', 3: 'c'}),
         }),
       );
     });
@@ -272,8 +271,8 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
-          'server': TableInstance.fromMap({'port': 8080, 'ssl': false}),
+        isTable({
+          'server': isTable({'port': 8080, 'ssl': false}),
         }),
       );
     });

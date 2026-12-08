@@ -1,6 +1,8 @@
 import 'package:lua/lua.dart';
 import 'package:test/test.dart';
 
+import 'table_matcher.dart';
+
 void main() {
   group('field-level comment parsing tests', () {
     test('parse named field with comment', () {
@@ -154,7 +156,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(result, TableInstance.fromMap({'a': 10, 'b': 20}));
+      expect(result, isTable({'a': 10, 'b': 20}));
     });
 
     test('evaluate nested tables with field comments', () {
@@ -165,8 +167,8 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
-          'config': TableInstance.fromMap({'x': 1, 'y': 2}),
+        isTable({
+          'config': isTable({'x': 1, 'y': 2}),
         }),
       );
     });
@@ -179,9 +181,9 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
-          'users': TableInstance.fromMap({
-            1: TableInstance.fromMap({'id': 1, 'name': 'Alice'}),
+        isTable({
+          'users': isTable({
+            1: isTable({'id': 1, 'name': 'Alice'}),
           }),
         }),
       );
@@ -270,7 +272,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(result, TableInstance.fromMap({'name': 'test', 'value': 42}));
+      expect(result, isTable({'name': 'test', 'value': 42}));
     });
   });
 }

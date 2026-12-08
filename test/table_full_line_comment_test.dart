@@ -1,6 +1,8 @@
 import 'package:lua/lua.dart';
 import 'package:test/test.dart';
 
+import 'table_matcher.dart';
+
 void main() {
   group('table full line comment parsing tests', () {
     test('parse table with single full line comment', () {
@@ -99,7 +101,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(result, TableInstance.fromMap({'name': 'test', 'value': 42}));
+      expect(result, isTable({'name': 'test', 'value': 42}));
     });
 
     test('evaluate empty table with comments', () {
@@ -107,7 +109,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(result, TableInstance.fromMap({}));
+      expect(result, isTable({}));
     });
   });
 

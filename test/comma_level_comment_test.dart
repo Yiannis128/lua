@@ -1,6 +1,8 @@
 import 'package:lua/lua.dart';
 import 'package:test/test.dart';
 
+import 'table_matcher.dart';
+
 void main() {
   group('comma-level comment parsing tests', () {
     test('parse field with comma comment', () {
@@ -139,7 +141,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(result, TableInstance.fromMap({'a': 10, 'b': 20}));
+      expect(result, isTable({'a': 10, 'b': 20}));
     });
 
     test('evaluate nested tables with comma comments', () {
@@ -150,8 +152,8 @@ void main() {
 
       expect(
         result,
-        TableInstance.fromMap({
-          'config': TableInstance.fromMap({'x': 1, 'y': 2}),
+        isTable({
+          'config': isTable({'x': 1, 'y': 2}),
         }),
       );
     });
@@ -208,7 +210,7 @@ void main() {
       final ast = parse(code);
       final result = ast.evaluate();
 
-      expect(result, TableInstance.fromMap({'name': 'test', 'value': 42}));
+      expect(result, isTable({'name': 'test', 'value': 42}));
     });
   });
 }

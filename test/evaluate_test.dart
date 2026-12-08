@@ -1,6 +1,9 @@
 import 'package:lua/src/ast.dart';
 import 'package:lua/src/evaluator.dart';
+import 'package:lua/src/grammar.dart';
 import 'package:test/test.dart';
+
+import 'table_matcher.dart';
 
 void main() {
   group('expressions', () {
@@ -11,14 +14,14 @@ void main() {
       expect(Number(1).evaluate(), 1);
       expect(Number(1.2).evaluate(), 1.2);
       expect(LuaString('x').evaluate(), 'x');
-      expect(Table([]).evaluate(), TableInstance());
+      expect(Table([]).evaluate(), isTable({}));
       expect(
         Table([
           Field(value: Bool(true)),
           Field(name: 'x', value: Bool(false)),
           Field(index: Number(4), value: Nil()),
         ]).evaluate(),
-        TableInstance.fromMap({1: true, 'x': false, 4: null}),
+        isTable({1: true, 'x': false, 4: null}),
       );
     });
 
@@ -198,17 +201,14 @@ void main() {
 
   group('table evaluation', () {
     test('empty table', () {
-      expect(Table([]).evaluate(), TableInstance());
+      expect(Table([]).evaluate(), isTable({}));
     });
 
     test('array-style tables', () {
-      expect(
-        Table([Field(value: Number(1))]).evaluate(),
-        TableInstance.fromMap({1: 1}),
-      );
+      expect(Table([Field(value: Number(1))]).evaluate(), isTable({1: 1}));
       expect(
         Table([Field(value: Number(1)), Field(value: Number(2))]).evaluate(),
-        TableInstance.fromMap({1: 1, 2: 2}),
+        isTable({1: 1, 2: 2}),
       );
       expect(
         Table([
@@ -216,35 +216,35 @@ void main() {
           Field(value: LuaString('hello')),
           Field(value: Bool(true)),
         ]).evaluate(),
-        TableInstance.fromMap({1: 42, 2: 'hello', 3: true}),
+        isTable({1: 42, 2: 'hello', 3: true}),
       );
     });
 
     test('named field tables', () {
       expect(
         Table([Field(name: 'a', value: Number(1))]).evaluate(),
-        TableInstance.fromMap({'a': 1}),
+        isTable({'a': 1}),
       );
       expect(
         Table([
           Field(name: 'name', value: LuaString('test')),
           Field(name: 'age', value: Number(25)),
         ]).evaluate(),
-        TableInstance.fromMap({'name': 'test', 'age': 25}),
+        isTable({'name': 'test', 'age': 25}),
       );
     });
 
     test('indexed field tables', () {
       expect(
         Table([Field(index: Number(1), value: LuaString('first'))]).evaluate(),
-        TableInstance.fromMap({1: 'first'}),
+        isTable({1: 'first'}),
       );
       expect(
         Table([
           Field(index: LuaString('key1'), value: Number(1)),
           Field(index: LuaString('key2'), value: Number(2)),
         ]).evaluate(),
-        TableInstance.fromMap({'key1': 1, 'key2': 2}),
+        isTable({'key1': 1, 'key2': 2}),
       );
     });
 
@@ -255,7 +255,7 @@ void main() {
           Field(name: 'a', value: Number(2)),
           Field(index: Number(3), value: LuaString('third')),
         ]).evaluate(),
-        TableInstance.fromMap({1: 1, 'a': 2, 3: 'third'}),
+        isTable({1: 1, 'a': 2, 3: 'third'}),
       );
 
       expect(
@@ -265,32 +265,27 @@ void main() {
           Field(name: 'named', value: Number(42)),
           Field(index: LuaString('key'), value: Bool(true)),
         ]).evaluate(),
-        TableInstance.fromMap({
-          1: 'first',
-          2: 'second',
-          'named': 42,
-          'key': true,
-        }),
+        isTable({1: 'first', 2: 'second', 'named': 42, 'key': true}),
       );
     });
 
     test('nested tables', () {
       expect(
         Table([Field(value: Table([]))]).evaluate(),
-        TableInstance.fromMap({1: TableInstance()}),
+        isTable({1: isTable({})}),
       );
 
-      final inner1 = TableInstance.fromMap({1: 1});
-      final inner2 = TableInstance.fromMap({1: 2});
+      final inner1 = isTable({1: 1});
+      final inner2 = isTable({1: 2});
       expect(
         Table([
           Field(value: Table([Field(value: Number(1))])),
           Field(value: Table([Field(value: Number(2))])),
         ]).evaluate(),
-        TableInstance.fromMap({1: inner1, 2: inner2}),
+        isTable({1: inner1, 2: inner2}),
       );
 
-      final nestedTable = TableInstance.fromMap({'value': 42});
+      final nestedTable = isTable({'value': 42});
       expect(
         Table([
           Field(
@@ -298,7 +293,7 @@ void main() {
             value: Table([Field(name: 'value', value: Number(42))]),
           ),
         ]).evaluate(),
-        TableInstance.fromMap({'inner': nestedTable}),
+        isTable({'inner': nestedTable}),
       );
     });
 
@@ -309,25 +304,25 @@ void main() {
 
       expect(
         Table([Field(value: VarRef('x'))]).evaluate(env: env),
-        TableInstance.fromMap({1: 10}),
+        isTable({1: 10}),
       );
 
       expect(
         Table([Field(name: 'a', value: VarRef('y'))]).evaluate(env: env),
-        TableInstance.fromMap({'a': 'hello'}),
+        isTable({'a': 'hello'}),
       );
 
       expect(
         Table([
           Field(index: VarRef('key'), value: VarRef('value')),
         ]).evaluate(env: env),
-        TableInstance.fromMap({'mykey': 99}),
+        isTable({'mykey': 99}),
       );
     });
 
     test('table assignments', () {
       final result = Assign.single('x', Table([]), isLocal: true).evaluate();
-      expect(result, TableInstance());
+      expect(result, isTable({}));
 
       final block = Block([
         Assign.single(
@@ -340,10 +335,7 @@ void main() {
         ),
         VarRef('config'),
       ]);
-      expect(
-        block.evaluate(),
-        TableInstance.fromMap({'name': 'app', 'version': 1}),
-      );
+      expect(block.evaluate(), isTable({'name': 'app', 'version': 1}));
     });
 
     test('table length operation', () {
@@ -398,9 +390,9 @@ void main() {
         VarRef('data'),
       ]);
 
-      final expectedInnerValues = TableInstance.fromMap({1: 1, 2: 2, 3: 3});
-      final expectedInnerConfig = TableInstance.fromMap({'scale': 2});
-      final expectedResult = TableInstance.fromMap({
+      final expectedInnerValues = isTable({1: 1, 2: 2, 3: 3});
+      final expectedInnerConfig = isTable({'scale': 2});
+      final expectedResult = isTable({
         'values': expectedInnerValues,
         'config': expectedInnerConfig,
       });
@@ -408,27 +400,29 @@ void main() {
       expect(block.evaluate(env: env), expectedResult);
     });
 
-    test('table equality', () {
-      // Two identical empty tables
-      final table1 = Table([]).evaluate();
-      final table2 = Table([]).evaluate();
-      expect(table1, table2);
+    test('table equality is identity', () {
+      // Two tables with the same contents are still two tables.
+      final table1 = Table([Field(value: Number(1))]).evaluate();
+      final table2 = Table([Field(value: Number(1))]).evaluate();
+      expect(table1, isNot(table2));
+      expect(table1, same(table1));
+      expect(parse('return {} == {}').evaluate(), false);
+      expect(parse('local t = {} return t == t, t ~= {}').evaluate(), [
+        true,
+        true,
+      ]);
+    });
 
-      // Two identical tables with values
-      final table3 = Table([
-        Field(name: 'a', value: Number(1)),
-        Field(value: Number(2)),
-      ]).evaluate();
-      final table4 = Table([
-        Field(name: 'a', value: Number(1)),
-        Field(value: Number(2)),
-      ]).evaluate();
-      expect(table3, table4);
-
-      // Different tables
-      final table5 = Table([Field(value: Number(1))]).evaluate();
-      final table6 = Table([Field(value: Number(2))]).evaluate();
-      expect(table5, isNot(table6));
+    test('a table is a key by identity', () {
+      expect(
+        parse('''
+          local k = {}
+          local t = {[k] = 1}
+          k.x = 2
+          return t[k], t[{}]
+        ''').evaluate(),
+        [1, null],
+      );
     });
   });
 

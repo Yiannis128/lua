@@ -1042,41 +1042,6 @@ class TableInstance {
   }
 
   @override
-  int get hashCode =>
-      Object.hashAllUnordered(fields.entries.expand((e) => [e.key, e.value]));
-
-  @override
-  bool operator ==(Object other) {
-    if (other is! TableInstance) {
-      return false;
-    }
-    for (final e in fields.entries) {
-      final ov = other.fields[e.key];
-      if (e.value == null) {
-        if (ov == null) {
-          continue;
-        } else {
-          return false;
-        }
-      }
-      if (e.value != ov) {
-        return false;
-      }
-    }
-
-    for (final e in other.fields.entries) {
-      if (fields.containsKey(e.key)) {
-        continue;
-      }
-      if (e.value != null) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  @override
   String toString() => fields.toString();
 }
 
