@@ -23,6 +23,8 @@
  - A field access followed by trailing whitespace at the end of a chunk parses.
  - `and` and `or` give the operand that decides, as in Lua (`t.n or 0`), rather than a boolean.
  - A condition, and `not`, take only the first value of a call.
+ - `local x` without a value, and declaring a local again in the same scope. Each loop iteration has its own variables.
+ - Reserved words (`end`, `function`, ...) are not names.
  - An integral float table key is the integer (`t[1.0]` is `t[1]`). Concatenating a non-string, non-number is an error.
 
 ## 0.2.0

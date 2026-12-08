@@ -4,6 +4,13 @@ import 'package:petitparser/core.dart';
 import 'package:petitparser/definition.dart';
 import 'package:petitparser/parser.dart';
 
+/// Lua's reserved words, which cannot be names.
+final _reservedWords = {
+  ...'and break do else elseif end false for function goto if in local nil not'
+      .split(' '),
+  ...'or repeat return then true until while'.split(' '),
+};
+
 class ParameterList {
   final List<String> parameters;
   final bool hasVariadicArgs;
@@ -405,18 +412,19 @@ class LuaGrammarDefinition extends GrammarDefinition {
 
   Parser<Assign> assignment() =>
       (token('local'.toParser()).optional() &
-              allowedChars().plusString().trim().plusSeparated(
-                char(',').trim(),
-              ) &
-              char('=').trim() &
-              ref0(expression).plusSeparated(char(',').trim()))
+              ref0(name).trim().plusSeparated(char(',').trim()) &
+              (char('=').trim() &
+                      ref0(expression).plusSeparated(char(',').trim()))
+                  .optional())
           .map(
-            (value) => Assign(
-              (value[1] as SeparatedList).elements.cast<String>(),
-              (value[3] as SeparatedList).elements.cast<Expression>(),
-              isLocal: value[0] != null,
-            ),
-          );
+            (value) =>
+                Assign((value[1] as SeparatedList).elements.cast<String>(), [
+                  if (value[2] case [_, final SeparatedList values])
+                    ...values.elements.cast<Expression>(),
+                ], isLocal: value[0] != null),
+          )
+          // Only `local` may declare names without values.
+          .where((assign) => assign.isLocal || assign.values.isNotEmpty);
 
   Parser<TargetAssign> targetAssignment() =>
       (ref0(postfixExpression)
@@ -528,7 +536,9 @@ class LuaGrammarDefinition extends GrammarDefinition {
   Parser<VariadicArgs> variadicArgs() =>
       '...'.toParser().trim().map((value) => const VariadicArgs());
 
-  Parser<String> name() => allowedChars().plusString();
+  Parser<String> name() => allowedChars().plusString().where(
+    (name) => !_reservedWords.contains(name),
+  );
   Parser<String> allowedChars() =>
       anyCharExcept('[](){}:<!=>".\'+-*/%&|~^# \t\n,');
 

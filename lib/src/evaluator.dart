@@ -290,8 +290,15 @@ class _Context extends Visitor<Object?> {
   Object? visitBlock(Block value) {
     env._step();
     Object? lastValue;
+    var scope = this;
     for (final s in value.statements) {
-      lastValue = s.visit(this);
+      // A local declared again is a new variable from here on; closures over
+      // the old one keep it.
+      if (s is Assign && s.isLocal && s.names.any(scope.vars.containsKey) ||
+          s is FunctionDef && s.isLocal && scope.vars.containsKey(s.name)) {
+        scope = scope._fork();
+      }
+      lastValue = s.visit(scope);
     }
     return lastValue;
   }
@@ -797,10 +804,10 @@ class _Context extends Visitor<Object?> {
     final step = number(value.increment, 'step');
     if (step == 0) throw EvaluationException("'for' step is zero");
 
-    final forked = _fork();
     Object? lastValue;
     bool run(num i) {
-      forked.vars[value.name] = i;
+      // Each iteration has its own variables, for the closures made in it.
+      final forked = _fork()..vars[value.name] = i;
       try {
         lastValue = value.block.visit(forked);
         return true;
@@ -854,10 +861,10 @@ class _Context extends Visitor<Object?> {
       },
     };
 
-    final context = _fork();
     while (true) {
       final result = next();
       if (result.firstOrNull == null) break;
+      final context = _fork();
       for (var i = 0; i < value.names.length; i++) {
         context.vars[value.names[i]] = result.elementAtOrNull(i);
       }
@@ -923,9 +930,6 @@ class _Context extends Visitor<Object?> {
 
   void _set(bool isLocal, String name, Object? value) {
     if (isLocal) {
-      if (vars.containsKey(name)) {
-        throw ArgumentError('Cannot override local scope "$name".');
-      }
       vars[name] = value;
     } else {
       // For non-local assignment, try to find existing variable in scope chain

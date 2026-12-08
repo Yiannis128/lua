@@ -103,6 +103,9 @@ class _LuaFormatter extends Visitor<_Code> {
   @override
   _Code visitAssign(Assign value) {
     final namesJoined = value.names.join(', ');
+    if (value.values.isEmpty) {
+      return _addComment(_Code.line('local $namesJoined'), value.comment);
+    }
     final code = _Code.compose(
       value.isLocal ? 'local $namesJoined=' : '$namesJoined=',
       value.values.map((e) => e.visit(this)),
