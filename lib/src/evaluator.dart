@@ -287,7 +287,11 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  Object? visitBlock(Block value) {
+  Object? visitBlock(Block value) => _runBlock(value).$1;
+
+  /// Runs [value] here, giving its last statement's value and the scope it
+  /// ended in, which `until` reads.
+  (Object?, _Context) _runBlock(Block value) {
     env._step();
     Object? lastValue;
     var scope = this;
@@ -300,7 +304,7 @@ class _Context extends Visitor<Object?> {
       }
       lastValue = s.visit(scope);
     }
-    return lastValue;
+    return (lastValue, scope);
   }
 
   @override
@@ -346,16 +350,12 @@ class _Context extends Visitor<Object?> {
         t.set(f.name ?? index!.visit<Object?>(this), f.value.visit(this));
         continue;
       }
-      final v = f.value.visit(this);
-      if (v is List && n == fields.length - 1 && isMultiValued(f.value)) {
-        for (final each in v) {
+      if (n == fields.length - 1 && isMultiValued(f.value)) {
+        for (final each in _allValues(f.value)) {
           t.set(++position, each);
         }
       } else {
-        t.set(
-          ++position,
-          v is List && isMultiValued(f.value) ? v.firstOrNull : v,
-        );
+        t.set(++position, f.value.visit(this));
       }
     }
     return t;
@@ -410,7 +410,7 @@ class _Context extends Visitor<Object?> {
   Object? visitAnd(And value) {
     Object? v;
     for (final i in value.items) {
-      v = _firstValue(i);
+      v = i.visit(this);
       if (_isFalse(v)) {
         return v;
       }
@@ -422,7 +422,7 @@ class _Context extends Visitor<Object?> {
   Object? visitOr(Or value) {
     Object? v;
     for (final i in value.items) {
-      v = _firstValue(i);
+      v = i.visit(this);
       if (!_isFalse(v)) {
         return v;
       }
@@ -430,22 +430,18 @@ class _Context extends Visitor<Object?> {
     return v;
   }
 
-  /// [e]'s value, truncated to its first if it gives several.
-  Object? _firstValue(Expression e) {
-    final v = e.visit(this);
-    return v is List && isMultiValued(e) ? v.firstOrNull : v;
-  }
-
   @override
   bool visitNot(Not value) {
-    return _isFalse(_firstValue(value.value));
+    return _isFalse(value.value.visit(this));
   }
 
   @override
   Object? visitVarRef(VarRef value) => lookup(value.name);
 
   @override
-  List<Object?> visitVariadicArgs(VariadicArgs value) {
+  Object? visitVariadicArgs(VariadicArgs value) => _first(_varargs());
+
+  List<Object?> _varargs() {
     final variadicArgs = vars['...'];
     if (variadicArgs is List<Object?>) {
       return variadicArgs;
@@ -471,35 +467,24 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  Object? visitLess(Less value) {
-    return (value.left.visit(this) as Comparable).compareTo(
-          value.right.visit(this),
-        ) <
-        0;
-  }
+  Object? visitLess(Less value) =>
+      _lessThan(value.left.visit(this), value.right.visit(this));
 
   @override
-  Object? visitLessEq(LessEq value) {
-    return (value.left.visit(this) as Comparable).compareTo(
-          value.right.visit(this),
-        ) <=
-        0;
-  }
+  Object? visitLessEq(LessEq value) =>
+      _lessThan(value.left.visit(this), value.right.visit(this), orEqual: true);
 
+  // `a > b` is `b < a`, with a still evaluated first.
   @override
   Object? visitGreater(Greater value) {
-    return (value.left.visit(this) as Comparable).compareTo(
-          value.right.visit(this),
-        ) >
-        0;
+    final left = value.left.visit(this);
+    return _lessThan(value.right.visit(this), left);
   }
 
   @override
   Object? visitGreaterEq(GreaterEq value) {
-    return (value.left.visit(this) as Comparable).compareTo(
-          value.right.visit(this),
-        ) >=
-        0;
+    final left = value.left.visit(this);
+    return _lessThan(value.right.visit(this), left, orEqual: true);
   }
 
   @override
@@ -633,13 +618,10 @@ class _Context extends Visitor<Object?> {
     final values = <Object?>[];
     for (var i = 0; i < expressions.length; i++) {
       final e = expressions[i];
-      final v = e.visit(this);
-      if (v is! List || !isMultiValued(e)) {
-        values.add(v);
-      } else if (i == expressions.length - 1) {
-        values.addAll(v);
+      if (i == expressions.length - 1 && isMultiValued(e)) {
+        values.addAll(_allValues(e));
       } else {
-        values.add(v.firstOrNull);
+        values.add(e.visit(this));
       }
     }
     return values;
@@ -658,65 +640,80 @@ class _Context extends Visitor<Object?> {
   }
 
   @override
-  Object? visitParen(Paren value) => _firstValue(value.value);
+  Object? visitParen(Paren value) => value.value.visit(this);
+
+  // A call gives its first value; [_allValues] gives all of them.
+  @override
+  Object? visitCall(Call value) => _first(_results(value));
 
   @override
-  Object? visitCall(Call value) {
-    final function = lookup(value.name);
-    return _call(
-      function,
-      _values(value.args),
-      () =>
-          'attempt to call a ${_luaType(function)} value '
-          "(global '${value.name}')",
-    );
-  }
+  Object? visitCallFieldAccess(CallFieldAccess value) =>
+      _first(_results(value));
 
   @override
-  Object? visitCallFieldAccess(CallFieldAccess value) {
-    final function = value.fieldAccess.visit(this);
-    return _call(
-      function,
-      _values(value.args),
-      () => 'Cannot call field access result: $function',
-    );
-  }
+  Object? visitMethodCall(MethodCall value) => _first(_results(value));
 
   @override
-  Object? visitMethodCall(MethodCall value) {
-    final object = value.object.visit(this);
-    final function = _index(object, value.method);
-    return _call(
-      function,
-      [object, ..._values(value.args)],
-      () =>
-          'attempt to call a ${_luaType(function)} value '
-          "(method '${value.method}')",
-    );
+  Object? visitCallExpression(CallExpression value) => _first(_results(value));
+
+  /// Every value the multi-valued [e] gives: a call's results or `...`.
+  List<Object?> _allValues(Expression e) => switch (e) {
+    VariadicArgs() => _varargs(),
+    _ => switch (_results(e)) {
+      final List<Object?> values => values,
+      final single => [single],
+    },
+  };
+
+  /// What the call [e] returned, a List for several values.
+  Object? _results(Expression e) {
+    switch (e) {
+      case Call():
+        final function = lookup(e.name);
+        return env._invokeCounted(
+          function,
+          _values(e.args),
+          () =>
+              'attempt to call a ${_luaType(function)} value '
+              "(global '${e.name}')",
+        );
+      case CallFieldAccess():
+        final function = e.fieldAccess.visit(this);
+        return env._invokeCounted(
+          function,
+          _values(e.args),
+          () => 'Cannot call field access result: $function',
+        );
+      case MethodCall():
+        final object = e.object.visit(this);
+        final function = _index(object, e.method);
+        return env._invokeCounted(
+          function,
+          [object, ..._values(e.args)],
+          () =>
+              'attempt to call a ${_luaType(function)} value '
+              "(method '${e.method}')",
+        );
+      case CallExpression():
+        final function = e.function.visit(this);
+        return env._invokeCounted(
+          function,
+          _values(e.args),
+          () => 'Cannot call expression result: $function',
+        );
+      default:
+        throw StateError('not a call: $e');
+    }
   }
 
-  @override
-  Object? visitCallExpression(CallExpression value) {
-    final function = value.function.visit(this);
-    return _call(
-      function,
-      _values(value.args),
-      () => 'Cannot call expression result: $function',
-    );
-  }
-
-  Object? _call(Object? function, List<Object?> args, String Function() error) {
-    final result = env._invokeCounted(function, args, error);
-    // One value in a list is that value.
-    if (result is List && result.length == 1) return result.first;
-    return result;
-  }
+  static Object? _first(Object? results) =>
+      results is List ? results.firstOrNull : results;
 
   @override
   Object? visitWhile(While value) {
     Object? lastValue;
     for (;;) {
-      final expr = _firstValue(value.condition);
+      final expr = value.condition.visit(this);
       if (_isFalse(expr)) {
         return lastValue;
       }
@@ -732,12 +729,14 @@ class _Context extends Visitor<Object?> {
   Object? visitRepeat(Repeat value) {
     Object? lastValue;
     for (;;) {
+      final _Context scope;
       try {
-        lastValue = value.block.visit(_fork());
+        (lastValue, scope) = _fork()._runBlock(value.block);
       } on _BreakException {
         return lastValue;
       }
-      final expr = _firstValue(value.condition);
+      // The condition sees the body's locals, as in Lua.
+      final expr = value.condition.visit(scope);
       if (!_isFalse(expr)) {
         return lastValue;
       }
@@ -752,12 +751,14 @@ class _Context extends Visitor<Object?> {
     } else if (v is String) {
       return v.length;
     }
-    throw EvaluationException('attempt to get length of a ${v.runtimeType}');
+    throw EvaluationException(
+      'attempt to get length of a ${_luaType(v)} value',
+    );
   }
 
   @override
   Object? visitIf(If value) {
-    final condition = _firstValue(value.condition);
+    final condition = value.condition.visit(this);
     if (!_isFalse(condition)) {
       final result = value.block.visit(_fork());
       if (result is List && result.length == 1) {
@@ -768,7 +769,7 @@ class _Context extends Visitor<Object?> {
 
     if (value.elseIfs != null) {
       for (final elseIf in value.elseIfs!) {
-        final elseIfCondition = _firstValue(elseIf.condition);
+        final elseIfCondition = elseIf.condition.visit(this);
         if (!_isFalse(elseIfCondition)) {
           final result = elseIf.block.visit(_fork());
           if (result is List && result.length == 1) {
@@ -976,41 +977,35 @@ class TableInstance {
   final fields = <Object, Object?>{};
   TableInstance? metatable;
 
-  /// The order [next] walks in, fixed when a traversal starts, and each key's
-  /// place in it; null between traversals.
-  List<Object>? _order;
-  Map<Object, int>? _places;
+  /// The order [next] walks in and each key's place in it. Cleared keys keep
+  /// their place, so a traversal may clear entries; it is rebuilt when a key
+  /// was added, which Lua leaves undefined during a traversal.
+  List<Object> _order = const [];
+  Map<Object, int> _places = const {};
 
   TableInstance();
 
   /// The entry after [key] as Lua's `next` gives it, the first for nil, and
-  /// null after the last. Entries cleared during a traversal are skipped.
+  /// null after the last.
   (Object, Object)? next(Object? key) {
     final k = key is double ? _exactInt(key) ?? key : key;
-    // A new traversal, one that did not start here, or a key added since.
-    if (k == null ||
-        _order == null ||
-        _placesInOrder[k] == null && fields.containsKey(k)) {
+    if (k == null && !fields.keys.every(_places.containsKey) ||
+        k != null && !_places.containsKey(k)) {
       _order = fields.keys.toList();
-      _places = null;
+      _places = {for (final (i, key) in _order.indexed) key: i};
     }
-    final order = _order!;
-    var start = 0;
+    var i = 0;
     if (k != null) {
-      final place = _placesInOrder[k];
+      final place = _places[k];
       if (place == null) throw EvaluationException("invalid key to 'next'");
-      start = place + 1;
+      i = place + 1;
     }
-    for (var i = start; i < order.length; i++) {
-      final value = fields[order[i]];
-      if (value != null) return (order[i], value);
+    for (; i < _order.length; i++) {
+      final value = fields[_order[i]];
+      if (value != null) return (_order[i], value);
     }
-    _order = _places = null;
     return null;
   }
-
-  Map<Object, int> get _placesInOrder =>
-      _places ??= {for (final (i, key) in _order!.indexed) key: i};
 
   /// Stores [value] under [key] as Lua's `t[key] = value` does: nil removes
   /// the entry, and a nil or NaN key is an error.
@@ -1255,20 +1250,28 @@ int _intArg(List<Object?> args, int n, String function, [int? byDefault]) {
       _badArgument(n, function, 'number has no integer representation');
 }
 
+/// Lua's `a < b`, or `a <= b` with [orEqual]: numbers or strings only.
+bool _lessThan(Object? a, Object? b, {bool orEqual = false}) {
+  if (a is num && b is num) return orEqual ? a <= b : a < b;
+  if (a is String && b is String) {
+    final c = a.compareTo(b);
+    return orEqual ? c <= 0 : c < 0;
+  }
+  final (ta, tb) = (_luaType(a), _luaType(b));
+  throw EvaluationException(
+    ta == tb
+        ? 'attempt to compare two $ta values'
+        : 'attempt to compare $ta with $tb',
+  );
+}
+
 // The `table` library, after Lua 5.4's ltablib.c.
 TableInstance _createTableLibrary(LuaEnv env) {
   bool lessThan(Object? a, Object? b, Object? comparator) {
     if (comparator != null) {
       return !_isFalse(env.call(comparator, [a, b]).first);
     }
-    if (a is num && b is num) return a < b;
-    if (a is String && b is String) return a.compareTo(b) < 0;
-    final (ta, tb) = (_luaType(a), _luaType(b));
-    throw EvaluationException(
-      ta == tb
-          ? 'attempt to compare two $ta values'
-          : 'attempt to compare $ta with $tb',
-    );
+    return _lessThan(a, b);
   }
 
   return TableInstance()
@@ -1454,46 +1457,24 @@ TableInstance _createStringLibrary(LuaEnv env) {
       throw EvaluationException('string.lower requires a string');
     },
     'sub': (List<Object?> args) {
-      if (args.isEmpty) return '';
-      final str = args[0];
-      if (str is! String) {
-        throw EvaluationException('string.sub requires a string');
-      }
-
-      int start = 1;
-      int end = str.length;
-
-      if (args.length > 1 && args[1] is int) {
-        start = args[1] as int;
-      }
-      if (args.length > 2 && args[2] is int) {
-        end = args[2] as int;
-      }
-
-      // Convert to 0-based indexing (Lua uses 1-based)
-      start = (start > 0) ? start - 1 : str.length + start;
-      end = (end > 0) ? end : str.length + end + 1;
-
-      start = start.clamp(0, str.length);
-      end = end.clamp(0, str.length);
-
-      if (start > end) return '';
-      return str.substring(start, end);
+      final str = _strArg(args, 1, 'sub');
+      final start = _startPosition(_intArg(args, 2, 'sub'), str.length);
+      final end = _endPosition(_intArg(args, 3, 'sub', -1), str.length);
+      return start > end ? '' : str.substring(start - 1, end);
     },
     'find': (List<Object?> args) => _strFind(env, args, find: true),
     'match': (List<Object?> args) => _strFind(env, args, find: false),
     'gmatch': (List<Object?> args) => _strGmatch(env, args),
     'gsub': (List<Object?> args) => _strGsub(env, args),
     'rep': (List<Object?> args) {
-      if (args.length < 2) return '';
-      final str = args[0];
-      final count = args[1];
-      if (str is! String || count is! int) {
-        throw EvaluationException('string.rep requires a string and number');
-      }
-      if (count <= 0 || str.isEmpty) return '';
-      env._checkRepeat(str.length, count);
-      return str * count;
+      final str = _strArg(args, 1, 'rep');
+      final count = _intArg(args, 2, 'rep');
+      final sep = args.elementAtOrNull(2) == null
+          ? ''
+          : _strArg(args, 3, 'rep');
+      if (count <= 0 || str.isEmpty && sep.isEmpty) return '';
+      env._checkRepeat(str.length + sep.length, count);
+      return List.filled(count, str).join(sep);
     },
     'reverse': (List<Object?> args) {
       if (args.isEmpty) return '';
@@ -1505,34 +1486,22 @@ TableInstance _createStringLibrary(LuaEnv env) {
     },
     'char': (List<Object?> args) {
       final result = StringBuffer();
-      for (final arg in args) {
-        if (arg is int && arg >= 0 && arg <= 255) {
-          result.writeCharCode(arg);
-        } else {
-          throw EvaluationException(
-            'string.char requires valid character codes',
-          );
+      for (var i = 1; i <= args.length; i++) {
+        final code = _intArg(args, i, 'char');
+        if (code < 0 || code > 255) {
+          _badArgument(i, 'char', 'value out of range');
         }
+        result.writeCharCode(code);
       }
       return result.toString();
     },
     'byte': (List<Object?> args) {
-      if (args.isEmpty) return null;
-      final str = args[0];
-      if (str is! String) {
-        throw EvaluationException('string.byte requires a string');
-      }
-
-      int pos = 1;
-      if (args.length > 1 && args[1] is int) {
-        pos = args[1] as int;
-      }
-
-      // Convert to 0-based indexing
-      pos = pos - 1;
-      if (pos < 0 || pos >= str.length) return null;
-
-      return str.codeUnitAt(pos);
+      final str = _strArg(args, 1, 'byte');
+      final start = _startPosition(_intArg(args, 2, 'byte', 1), str.length);
+      final end = _endPosition(_intArg(args, 3, 'byte', start), str.length);
+      if (start > end) return const <Object?>[];
+      env._charge(end - start);
+      return [for (var i = start; i <= end; i++) str.codeUnitAt(i - 1)];
     },
     'format': (List<Object?> args) => _strFormat(env, args),
   });

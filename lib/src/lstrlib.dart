@@ -350,6 +350,15 @@ int _startPosition(int pos, int length) {
   return length + pos + 1;
 }
 
+/// A 1-based end position [pos] made relative to a string of [length], as
+/// lstrlib.c's getendpos.
+int _endPosition(int pos, int length) {
+  if (pos > length) return length;
+  if (pos >= 0) return pos;
+  if (pos < -length) return 0;
+  return length + pos + 1;
+}
+
 /// string.find and string.match.
 Object? _strFind(LuaEnv env, List<Object?> args, {required bool find}) {
   final name = find ? 'find' : 'match';
