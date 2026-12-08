@@ -537,7 +537,7 @@ class LuaGrammarDefinition extends GrammarDefinition {
     (name) => !_reservedWords.contains(name),
   );
   Parser<String> allowedChars() =>
-      anyCharExcept('[](){}:<!=>".\'+-*/%&|~^# \t\n,');
+      anyCharExcept('[](){}:;<!=>".\'+-*/%&|~^# \t\n,');
 
   Parser<Table> table() =>
       (char('{').trim() &

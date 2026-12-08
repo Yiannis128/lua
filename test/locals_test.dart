@@ -83,4 +83,12 @@ void main() {
       expect(() => parse(src), throwsA(isA<LuaParseException>()), reason: src);
     }
   });
+
+  test('a semicolon ends a name', () {
+    final result = parse(
+      'local i = 5; local w = {}; w[1] = i; w[2] = i; return w[1], w[2]',
+    ).evaluate();
+
+    expect(result, [5, 5]);
+  });
 }
